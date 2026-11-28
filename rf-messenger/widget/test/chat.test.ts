@@ -248,20 +248,40 @@ describe('окно переписки', () => {
 
   it('без чатов — экран «Написать» с выбором канала и номера из контакта', async () => {
     document.body.innerHTML = '';
+    const calls: { url: string; method?: string; data?: string }[] = [];
+    let started = false;
     const self = fakeSelf(
       {
-        'GET /chat/v1/chats': { ...chatsView, chats: [], startChannels: [{ id: 3, kind: 'whatsapp', kindText: 'WhatsApp', title: 'WA', connected: true }] },
+        'GET /chat/v1/chats': () => (started ? { ...chatsView, chats: [chatsView.chats[0]!] } : { ...chatsView, chats: [], startChannels: [{ id: 3, kind: 'whatsapp', kindText: 'WhatsApp', title: 'WA', connected: true }] }),
         'POST /chat/v1/session': { token: 'a'.repeat(48) },
+        'POST /widget/v1/chats/prepare': { queued: true },
+        'POST /widget/v1/chats/start': () => ((started = true), { ticket: 'job-5' }),
+        'GET /widget/v1/chats/start/job-5': { status: 'done', chatId: 11, messageId: 2 },
+        'GET /chat/v1/chats/11/messages': { messages: [msg({ id: 2, direction: 'out', source: 'phone', text: 'Добрый день', status: 'sent' })], hasMore: false },
       },
-      [],
+      calls,
     );
     const chat = new ChatApi(new MessengerApi(self, 'https://chat.example.ru'), 'https://chat.example.ru');
     await openChatWindow(chat, { ctx: { contactId: 77 } });
     await tick();
     const win = document.querySelector<HTMLElement>('.rfm-cw')!;
-    expect(win.querySelector('[data-rfm="pick-channel"]')).not.toBeNull();
-    expect(win.querySelector('select[name=phone]')!.textContent).toContain('+7 936 147-23-24');
-    expect(win.querySelector<HTMLElement>('[data-cw-foot]')!.style.display).toBe('none');
+    // Как в обычном чате: плиток нет, внизу поле ввода, в шапке подсвечен выбранный мессенджер и номер.
+    expect(win.querySelector('[data-rfm="pick-channel"]')).toBeNull();
+    expect(win.querySelector<HTMLElement>('[data-cw-foot]')!.style.display).toBe('');
+    expect(win.querySelector('[data-cw="list"]')!.innerHTML).toContain('rfm-wa');
+    expect(win.querySelector('[data-cw-title]')!.textContent).toContain('+7 936 147-23-24');
+    expect(win.querySelector('.rfm-cw-draft')!.textContent).toContain('уйдёт в WhatsApp');
+    expect(calls.some((c) => c.url.endsWith('/widget/v1/chats/prepare'))).toBe(true);
+    // Первое сообщение — той же кнопкой отправки: startChat, затем открывается созданная переписка.
+    const ta = win.querySelector<HTMLTextAreaElement>('[data-cw-ta]')!;
+    ta.value = 'Добрый день';
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    win.querySelector<HTMLElement>('[data-cw="send"]')!.click();
+    for (let i = 0; i < 8; i++) await tick();
+    const start = calls.find((c) => c.method === 'POST' && c.url.includes('/widget/v1/chats/start'))!;
+    expect(JSON.parse(start.data!)).toEqual({ channelId: 3, contactId: 77, phone: '+7 936 147-23-24', text: 'Добрый день' });
+    expect(win.querySelector('[data-cw-title]')!.textContent).toContain('Иван Петров');
+    expect(win.querySelectorAll('.rfm-cw-msg')).toHaveLength(1);
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
   });
 

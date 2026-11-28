@@ -4,7 +4,6 @@
  * Все классы с префиксом rfm-cw. Логика рендера вынесена в чистые функции для тестов.
  */
 import type { ComposeView, MessengerApi } from './index.ts';
-import { renderComposer } from './index.ts';
 import { filterTemplates, groupByFolder, renderTemplate, slashQuery, unresolvedVariables, type TemplateContext, type TemplateView } from './templates.ts';
 
 export interface ChatListItem {
@@ -666,90 +665,104 @@ export async function openChatWindow(chat: ChatApi, o: OpenOptions): Promise<() 
     if (body.scrollTop < 40) void loadMore();
   });
 
+  /**
+   * Пустой диалог «как в обычном чате» (решение заказчика 28.11): без экрана с плитками. Канал выбирается в шапке
+   * (значок подсвечен), внизу — то же поле ввода; первое сообщение уходит кнопкой отправки и создаёт переписку.
+   */
+  const draft: { channelId?: number; chatId?: number; contactId?: number; phone?: string } = {};
+  const preparedDraft = new Set<string>();
+  const draftChannel = () => view?.startChannels.find((c) => c.id === draft.channelId) ?? null;
   const showCompose = (channelId?: number) => {
     if (!view) return;
-    foot.style.display = 'none';
     current = null;
-    setTitle(view.contacts[0]?.name ?? 'Переписка', channelId ? 'Новое сообщение' : 'Чатов пока нет');
-    const sel: { channelId?: number; contactId?: number; phone?: string; chatId?: number } = {};
-    const first = view.startChannels.find((c) => c.connected && (!channelId || c.id === channelId)) ?? view.startChannels.find((c) => c.connected);
-    if (first) sel.channelId = first.id;
-    const ph = view.contacts.find((c) => c.phones.length);
-    if (ph) {
-      sel.contactId = ph.id;
-      sel.phone = ph.phones[0];
+    messages = [];
+    replyTo = null;
+    attachments = [];
+    renderReply();
+    renderChips();
+    overlay.innerHTML = '';
+    const ch = view.startChannels.find((c) => c.connected && (!channelId || c.id === channelId)) ?? view.startChannels.find((c) => c.connected) ?? null;
+    draft.channelId = ch?.id;
+    if (channelId !== undefined || !draft.phone) {
+      const ph = view.contacts.find((c) => c.phones.length);
+      draft.contactId = ph?.id ?? view.contacts[0]?.id;
+      draft.phone = ph?.phones[0];
     }
-    const composeView: ComposeView = { channels: view.startChannels, contacts: view.contacts };
-    let text = '';
-    // Номер ищется заранее, пока менеджер печатает (WhatsApp, Telegram личный): «Отправить» потом занимает 1–2 с.
-    const prepared = new Set<string>();
-    const prepare = () => {
-      const ch = view?.startChannels.find((c) => c.id === sel.channelId);
-      if (!ch || ch.byChat || !sel.phone || ch.kind === 'max_phone') return;
-      const key = `${ch.id}:${sel.phone}`;
-      if (prepared.has(key)) return;
-      prepared.add(key);
-      void chat.prepare(ch.id, sel.phone);
-    };
-    const draw = (error?: string) => {
-      body.innerHTML = `<div class="rfm-cw-compose">${renderComposer(composeView, sel, error)}</div>`;
-      const t = body.querySelector<HTMLTextAreaElement>('textarea[name=text]');
-      if (t) t.value = text;
-      prepare();
-    };
-    draw();
-    body.oninput = (e) => {
-      const t = e.target as HTMLElement;
-      if (t instanceof HTMLTextAreaElement) text = t.value;
-    };
+    draft.chatId = ch?.byChat ? (ch.chats?.length === 1 ? ch.chats[0]?.id : draft.chatId) : undefined;
+    const name = view.contacts[0]?.name ?? 'Новый диалог';
+    setTitle(name, ch ? `${kindBadge(ch.kind)} ${esc(ch.byChat ? (ch.chats?.find((x) => x.id === draft.chatId)?.title ?? 'выберите, кому писать') : (draft.phone ?? 'нет номера'))} · новый диалог` : 'нет подключённых мессенджеров');
+    const chan = q<HTMLElement>('[data-cw="list"]');
+    if (chan) chan.innerHTML = ch ? `${kindBadge(ch.kind)} ▾` : '☰';
+    foot.style.display = ch ? '' : 'none';
+    const phones = view.contacts.flatMap((c) => c.phones.map((p) => ({ contactId: c.id, phone: p, name: c.name })));
+    let hint = '';
+    if (!ch) hint = 'Нет подключённых мессенджеров — администратору нужно подключить WhatsApp, Telegram, MAX или VK в настройках виджета.';
+    else if (ch.byChat) {
+      const list = ch.chats ?? [];
+      hint = list.length
+        ? `Через ${esc(ch.kindText)} можно написать тем, кто уже писал сообществу. Кому: <select data-cw-draft="chat">${list.map((x) => `<option value="${x.id}"${x.id === draft.chatId ? ' selected' : ''}>${esc(x.title)}</option>`).join('')}</select>`
+        : `Через ${esc(ch.kindText)} можно написать только тем, кто уже писал сообществу — таких чатов пока нет. Выберите другой мессенджер в шапке.`;
+    } else if (!phones.length) hint = 'У контакта нет телефона — добавьте его в карточку, и сообщение уйдёт на этот номер.';
+    else if (phones.length > 1) hint = `Сообщение уйдёт в ${esc(ch.kindText)} на номер <select data-cw-draft="phone">${phones.map((x) => `<option value="${x.contactId}|${x.phone}"${x.phone === draft.phone ? ' selected' : ''}>${esc(x.phone)} — ${esc(x.name)}</option>`).join('')}</select>`;
+    else hint = `Сообщений пока нет. Напишите первым — сообщение уйдёт в ${esc(ch.kindText)} на номер ${esc(draft.phone ?? '')}.`;
+    body.innerHTML = `<div class="rfm-cw-empty rfm-cw-draft">${hint}</div>`;
     body.onchange = (e) => {
       const t = e.target as HTMLElement;
-      if (t instanceof HTMLSelectElement && t.name === 'phone') {
+      if (t instanceof HTMLSelectElement && t.dataset.cwDraft === 'phone') {
         const [cid, ...rest] = t.value.split('|');
-        sel.contactId = Number(cid);
-        sel.phone = rest.join('|');
+        draft.contactId = Number(cid);
+        draft.phone = rest.join('|');
+        showCompose(draft.channelId);
       }
-      if (t instanceof HTMLSelectElement && t.name === 'chat') sel.chatId = Number(t.value) || undefined;
-    };
-    body.onclick = (e) => {
-      const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-rfm]');
-      if (!btn) return;
-      if (btn.dataset.rfm === 'cancel') return close();
-      if (btn.dataset.rfm === 'pick-channel') {
-        sel.channelId = Number(btn.dataset.id);
-        sel.chatId = undefined;
-        return draw();
-      }
-      if (btn.dataset.rfm === 'send') {
-        if (!sel.channelId) return draw('Выберите мессенджер');
-        const byChat = Boolean(view?.startChannels.find((c) => c.id === sel.channelId)?.byChat);
-        if (byChat && !sel.chatId) return draw('Выберите клиента из списка');
-        if (!byChat && (!sel.contactId || !sel.phone)) return draw('Нет номера клиента');
-        if (!text.trim()) return draw('Введите текст первого сообщения');
-        const contactId = sel.contactId ?? view?.contacts[0]?.id;
-        if (!contactId) return draw('В карточке нет контакта — добавьте его');
-        btn.setAttribute('disabled', '');
-        btn.textContent = 'Отправляем…';
-        const started = Date.now();
-        const tick = setInterval(() => {
-          const sec = Math.round((Date.now() - started) / 1000);
-          if (sec >= 3) btn.textContent = `Отправляем… ${sec} с`;
-        }, 1000);
-        void chat
-          .startChat({ channelId: sel.channelId, contactId, ...(byChat ? { chatId: sel.chatId } : { phone: sel.phone }), text: text.trim() })
-          .finally(() => clearInterval(tick))
-          .then(
-            async (r) => {
-              body.onclick = null;
-              body.oninput = null;
-              body.onchange = null;
-              // Отправлено — сразу переписка с этим сообщением.
-              await load(r.chatId);
-            },
-            (err: Error) => draw(err.message),
-          );
+      if (t instanceof HTMLSelectElement && t.dataset.cwDraft === 'chat') {
+        draft.chatId = Number(t.value) || undefined;
+        showCompose(draft.channelId);
       }
     };
+    // Номер ищется заранее, пока менеджер печатает (WhatsApp, Telegram личный): отправка потом занимает 1–2 с.
+    if (ch && !ch.byChat && draft.phone && ch.kind !== 'max_phone') {
+      const key = `${ch.id}:${draft.phone}`;
+      if (!preparedDraft.has(key)) {
+        preparedDraft.add(key);
+        void chat.prepare(ch.id, draft.phone);
+      }
+    }
+    ta.focus();
+  };
+
+  /** Первое сообщение в новый диалог: та же кнопка отправки, что и в переписке. */
+  const sendFirst = async () => {
+    const ch = draftChannel();
+    const text = ta.value.trim();
+    if (!ch) return toast('Выберите мессенджер в шапке', 'err');
+    if (!text) return toast('Введите текст первого сообщения', 'err');
+    if (attachments.length) return toast('Файлы можно отправить после первого сообщения', 'err');
+    if (ch.byChat && !draft.chatId) return toast('Выберите, кому писать', 'err');
+    if (!ch.byChat && !draft.phone) return toast('У контакта нет телефона — добавьте его в карточку', 'err');
+    const contactId = draft.contactId ?? view?.contacts[0]?.id;
+    if (!contactId) return toast('В карточке нет контакта — добавьте его', 'err');
+    const btn = q<HTMLButtonElement>('[data-cw="send"]');
+    btn.disabled = true;
+    const started = Date.now();
+    body.innerHTML = `<div class="rfm-cw-empty rfm-cw-draft">Отправляем в ${esc(ch.kindText)}…</div>`;
+    const tick = setInterval(() => {
+      const sec = Math.round((Date.now() - started) / 1000);
+      if (sec >= 3) body.innerHTML = `<div class="rfm-cw-empty rfm-cw-draft">Отправляем в ${esc(ch.kindText)}… ${sec} с</div>`;
+    }, 1000);
+    try {
+      const r = await chat.startChat({ channelId: ch.id, contactId, ...(ch.byChat ? { chatId: draft.chatId } : { phone: draft.phone }), text });
+      ta.value = '';
+      ta.style.height = '';
+      body.onchange = null;
+      await load(r.chatId);
+    } catch (err) {
+      toast((err as Error).message, 'err');
+      showCompose(ch.id);
+    } finally {
+      clearInterval(tick);
+      btn.disabled = false;
+      ta.focus();
+    }
   };
 
   /** Событие SSE (своё или переданное разделом): новые сообщения, счётчики, статусы. */
@@ -913,7 +926,7 @@ ${current?.contact.phone ? '<button type="button" data-cw="copy">Скопиро�
   };
 
   const send = async () => {
-    if (!current) return;
+    if (!current) return sendFirst();
     const text = ta.value.trim();
     if (!text && !attachments.length) return;
     const btn = q<HTMLButtonElement>('[data-cw="send"]');
