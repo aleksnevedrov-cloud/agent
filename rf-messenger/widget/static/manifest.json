@@ -17,6 +17,7 @@
     }
   },
   "locations": [
+    "everywhere",
     "settings",
     "advanced_settings",
     "lcard-1",

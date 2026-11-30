@@ -253,4 +253,28 @@ describe('раздел «Rf Messenger»', () => {
     expect(document.getElementById('rfm-inbox-host')).toBeNull();
     cb.destroy?.();
   });
+
+  it('everywhere: на списках и рабочем столе виджет только ставит пункт меню и значок, ничего не рисует', async () => {
+    document.body.innerHTML = '<ul class="nav__menu"><li class="nav__menu__item"><a class="nav__menu__link" href="/leads/"><span class="nav__menu__icon">i</span><span class="nav__menu__title">Сделки</span></a></li></ul><div class="list"></div>';
+    const calls: Calls = [];
+    const self = fakeSelf(responses(calls), calls);
+    delete (self as Partial<AmoWidgetSelf>).set_badge;
+    self.system = () => ({ area: 'llist' });
+    const w = window as Window & { __rfmBadge?: boolean; __rfmMenuTimer?: number };
+    w.__rfmBadge = false;
+    if (w.__rfmMenuTimer) clearInterval(w.__rfmMenuTimer);
+    w.__rfmMenuTimer = undefined;
+    const cb = createCallbacks(self, 'https://chat.example.ru');
+    cb.init?.();
+    cb.render?.();
+    cb.bind_actions?.();
+    await tick();
+    expect(document.querySelector(`a[href="#${INBOX_MENU_CODE}"]`)).not.toBeNull();
+    expect(document.querySelector('.rfm-card-panel')).toBeNull();
+    expect(document.getElementById('rfm-inbox-host')).toBeNull();
+    expect(document.querySelector('.rfm-cw')).toBeNull();
+    // Из сетевых запросов — только счётчик для значка.
+    expect(calls.map((c) => new URL(c.url).pathname)).toEqual(['/inbox/v1/counters']);
+    cb.destroy?.();
+  });
 });
