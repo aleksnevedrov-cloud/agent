@@ -214,4 +214,43 @@ describe('раздел «Rf Messenger»', () => {
     expect(isInboxPage('', '/widgets/rfm_inbox/')).toBe(true);
     expect(isInboxPage('', '/settings/widgets/')).toBe(false);
   });
+
+  it('пункт встаёт после «Сделки» по образцу системных, не дублируется; клик открывает раздел поверх страницы, крестик закрывает; значок счётчика на пункте', async () => {
+    document.body.innerHTML = `<ul class="nav__menu"><li class="nav__menu__item"><a class="nav__menu__link" href="/dashboard/"><span class="nav__menu__icon">i</span><span class="nav__menu__title">Рабочий стол</span></a></li><li class="nav__menu__item"><a class="nav__menu__link" href="/leads/"><span class="nav__menu__icon">i</span><span class="nav__menu__title">Сделки</span></a></li><li class="nav__menu__item"><a class="nav__menu__link" href="/todo/"><span class="nav__menu__icon">i</span><span class="nav__menu__title">Задачи</span></a></li></ul><div id="page"></div>`;
+    const calls: Calls = [];
+    const self = fakeSelf(responses(calls), calls);
+    delete (self as Partial<AmoWidgetSelf>).set_badge;
+    delete (self as Partial<AmoWidgetSelf>).system;
+    // Флаги «один раз на страницу» остались от прошлых тестов.
+    const w = window as Window & { __rfmBadge?: boolean; __rfmMenuTimer?: number };
+    w.__rfmBadge = false;
+    if (w.__rfmMenuTimer) clearInterval(w.__rfmMenuTimer);
+    w.__rfmMenuTimer = undefined;
+    const cb = createCallbacks(self, 'https://chat.example.ru');
+    cb.init?.();
+    cb.init?.();
+    const items = Array.from(document.querySelectorAll('.nav__menu > li')).map((li) => li.querySelector('[class*="title"]')?.textContent?.trim());
+    expect(items).toEqual(['Рабочий стол', 'Сделки', 'Rf Messenger', 'Задачи']);
+    const link = document.querySelector<HTMLElement>(`a[href="#${INBOX_MENU_CODE}"]`)!;
+    expect(link.className).toBe('nav__menu__link');
+    expect(link.querySelector('svg')).not.toBeNull();
+    await tick();
+    expect(link.querySelector('.rfm-menu-badge')!.textContent).toBe('1');
+    link.click();
+    await tick();
+    await tick();
+    const host = document.getElementById('rfm-inbox-host')!;
+    expect(host.style.position).toBe('fixed');
+    expect(host.querySelector('.rfm-ib-row')).not.toBeNull();
+    expect(host.querySelectorAll('.rfm-ib-row')).toHaveLength(3);
+    host.querySelector<HTMLElement>('.rfm-inbox-close')!.click();
+    expect(document.getElementById('rfm-inbox-host')).toBeNull();
+    // Повторный клик открывает заново; Esc закрывает.
+    link.click();
+    await tick();
+    expect(document.getElementById('rfm-inbox-host')).not.toBeNull();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(document.getElementById('rfm-inbox-host')).toBeNull();
+    cb.destroy?.();
+  });
 });

@@ -977,6 +977,63 @@ export function inboxHost(doc: Document, widgetCode: string): HTMLElement {
   return host;
 }
 
+/** Селекторы левого меню amoCRM: список пунктов и пункт «Сделки», после которого встаёт наш. */
+export const NAV_SELECTORS = ['ul.nav__menu', '.nav__menu', '#nav_menu ul', 'nav ul'];
+const MENU_ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H8l-4 4z"/></svg>';
+
+/**
+ * Пункт «Rf Messenger» в левом меню для частной интеграции (документация amoCRM: пункт через manifest доступен только
+ * публичным интеграциям с техническим аккаунтом). Виджет добавляет пункт сам по образцу системных и рисует раздел
+ * поверх рабочей области. Возвращает ссылку пункта; повторный вызов ничего не дублирует.
+ */
+export function injectMenuItem(doc: Document, onOpen: () => void): HTMLElement | null {
+  const existing = doc.querySelector<HTMLElement>(`a[href="#${INBOX_MENU_CODE}"]`);
+  if (existing) return existing;
+  let nav: HTMLElement | null = null;
+  for (const sel of NAV_SELECTORS) {
+    nav = doc.querySelector<HTMLElement>(sel);
+    if (nav) break;
+  }
+  if (!nav) return null;
+  const sample = nav.querySelector<HTMLElement>('li');
+  const li = doc.createElement('li');
+  li.className = `${sample?.className ?? 'nav__menu__item'} rfm-nav-item`.trim();
+  const a = doc.createElement('a');
+  a.className = sample?.querySelector('a')?.className ?? 'nav__menu__link';
+  a.href = `#${INBOX_MENU_CODE}`;
+  a.title = 'Rf Messenger';
+  a.style.position = 'relative';
+  const iconCls = sample?.querySelector<HTMLElement>('[class*="icon"]')?.className ?? 'nav__menu__icon';
+  const titleCls = sample?.querySelector<HTMLElement>('[class*="title"]')?.className ?? 'nav__menu__title';
+  a.innerHTML = `<span class="${esc(iconCls)}" style="display:flex;align-items:center;justify-content:center">${MENU_ICON}</span><span class="${esc(titleCls)}">Rf Messenger</span>`;
+  a.addEventListener('click', (e) => {
+    e.preventDefault();
+    onOpen();
+  });
+  li.appendChild(a);
+  // После «Сделки» (как sort.after=leads в манифесте), иначе — в конец.
+  const leads = nav.querySelector<HTMLElement>('a[href^="/leads"]')?.closest('li') ?? null;
+  if (leads?.parentElement === nav) leads.insertAdjacentElement('afterend', li);
+  else nav.appendChild(li);
+  return a;
+}
+
+/** Раздел поверх рабочей области amoCRM с кнопкой закрытия (для пункта, добавленного виджетом). */
+export function inboxOverlay(doc: Document, widgetCode: string, onClose: () => void): HTMLElement {
+  const host = inboxHost(doc, widgetCode);
+  if (!host.querySelector('.rfm-inbox-close')) {
+    const x = doc.createElement('button');
+    x.type = 'button';
+    x.className = 'rfm-inbox-close';
+    x.title = 'Закрыть раздел';
+    x.textContent = '×';
+    x.style.cssText = 'position:absolute;right:12px;top:8px;z-index:3;width:32px;height:32px;border:0;border-radius:50%;background:#eef2f6;font-size:20px;line-height:32px;cursor:pointer;color:#5f6b78';
+    x.addEventListener('click', onClose);
+    host.appendChild(x);
+  }
+  return host;
+}
+
 /** Значок у пункта меню: amo set_badge, иначе свой элемент у ссылки раздела. */
 export function setMenuBadge(self: AmoWidgetSelf, count: number, doc: Document = document): void {
   if (typeof self.set_badge === 'function') {
@@ -1042,8 +1099,44 @@ export function createCallbacks(self: AmoWidgetSelf, apiUrl: string = __API_URL_
     stopInbox?.();
     void mountInbox(chat, host, { onBadge: (n) => setMenuBadge(self, n) }).then((stop) => (stopInbox = stop));
   };
+  // Пункт в левом меню — силами виджета: раздел открывается поверх рабочей области, закрывается крестиком или Esc.
+  let overlayOpen = false;
+  const closeOverlay = () => {
+    overlayOpen = false;
+    stopInbox?.();
+    stopInbox = null;
+    document.getElementById(INBOX_CSS_HOST)?.remove();
+    document.removeEventListener('keydown', onOverlayKey);
+  };
+  const onOverlayKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape' && overlayOpen && !document.querySelector('.rfm-cw-menu, .rfm-ib-menu, .rfm-cw-overlay:not(:empty)')) closeOverlay();
+  };
+  const openOverlay = () => {
+    if (overlayOpen) return closeOverlay();
+    overlayOpen = true;
+    const host = inboxOverlay(document, self.get_settings().widget_code, closeOverlay);
+    const mount = host.querySelector<HTMLElement>('.rfm-inbox-mount') ?? host.appendChild(Object.assign(document.createElement('div'), { className: 'rfm-inbox-mount' }));
+    mount.style.cssText = 'height:100%';
+    stopInbox?.();
+    void mountInbox(chat, mount, { onBadge: (n) => setMenuBadge(self, n) }).then((stop) => (stopInbox = stop));
+    document.addEventListener('keydown', onOverlayKey);
+  };
+  const ensureMenuItem = () => {
+    const flag = window as Window & { __rfmMenuTimer?: number };
+    injectMenuItem(document, openOverlay);
+    // amo перерисовывает меню при переходах по разделам — проверяем раз в 5 с и добавляем пункт заново.
+    if (!flag.__rfmMenuTimer) flag.__rfmMenuTimer = window.setInterval(() => void injectMenuItem(document, openOverlay), 5000);
+  };
   return {
-    init: safe(() => startBadge()),
+    init: safe(() => {
+      ensureMenuItem();
+      startBadge();
+    }),
+    /** Публичная интеграция (widget_page в manifest): amo сам зовёт этот колбэк при переходе на страницу пункта. */
+    initMenuPage: safe(() => {
+      ensureMenuItem();
+      renderInbox();
+    }),
     bind_actions: safe(() => undefined),
     render: safe(() => {
       const area = self.system?.().area ?? '';
