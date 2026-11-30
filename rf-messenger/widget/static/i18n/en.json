@@ -11,6 +11,9 @@
     "title": "RF-Messenger: channels"
   },
   "left_menu": {
-    "title": "Rf Messenger"
+    "title": "Rf Messenger",
+    "rfm_inbox": {
+      "title": "Rf Messenger"
+    }
   }
 }

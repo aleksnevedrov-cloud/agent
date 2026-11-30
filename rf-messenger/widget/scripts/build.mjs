@@ -37,6 +37,8 @@ const [major, minor] = JSON.parse(await readFile(join(root, 'package.json'), 'ut
 manifest.widget.version = `${major}.${minor}.${Math.floor(Date.now() / 60000)}`;
 await writeFile(join(out, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
 await cp(join(root, 'static/i18n'), join(out, 'i18n'), { recursive: true });
+// Иконка пункта левого меню (SVG 20×20).
+await cp(join(root, 'static/images/menu.svg'), join(out, 'images/menu.svg'));
 for (const [name, [w, h]] of Object.entries(LOGOS)) {
   const branded = join(root, 'static/images', name);
   await writeFile(join(out, 'images', name), (await stat(branded).catch(() => null)) ? await readFile(branded) : logoPng(w, h));

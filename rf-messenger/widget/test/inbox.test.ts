@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { ChatListItem, ChatsView } from '../src/chat.ts';
 import { ChatApi } from '../src/chat.ts';
 import { chatRowHtml, inboxHeaderTitle, lastPreview, mountInbox, rowTime } from '../src/inbox.ts';
-import { INBOX_MENU_CODE, MessengerApi, createCallbacks, inboxHost, setMenuBadge, type AmoWidgetSelf } from '../src/index.ts';
+import { INBOX_MENU_CODE, MessengerApi, createCallbacks, inboxHost, isInboxPage, setMenuBadge, type AmoWidgetSelf } from '../src/index.ts';
 
 const NOW = new Date('2026-11-07T12:00:00+03:00');
 const row = (over: Partial<ChatListItem>): ChatListItem => ({
@@ -204,5 +204,14 @@ describe('раздел «Rf Messenger»', () => {
     const host = inboxHost(document, 'rfm');
     expect(host.style.position).toBe('fixed');
     expect(inboxHost(document, 'rfm')).toBe(host);
+  });
+
+  it('страница раздела узнаётся по area или по адресу', () => {
+    expect(isInboxPage('rfm_inbox', '/leads/')).toBe(true);
+    expect(isInboxPage('left_menu', '/')).toBe(true);
+    expect(isInboxPage('lcard', '/leads/detail/1')).toBe(false);
+    expect(isInboxPage('', '/widget_page/rfm_inbox')).toBe(true);
+    expect(isInboxPage('', '/widgets/rfm_inbox/')).toBe(true);
+    expect(isInboxPage('', '/settings/widgets/')).toBe(false);
   });
 });

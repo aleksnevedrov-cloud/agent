@@ -951,6 +951,11 @@ export function placeSaveButton(block: HTMLElement, doc: Document = document): b
 
 /** Код раздела левого меню (manifest.json → left_menu). */
 export const INBOX_MENU_CODE = 'rfm_inbox';
+/** Открыта ли страница раздела: по area из amo или по адресу вида /widget_page/<code> и подобным. */
+export function isInboxPage(area: string, pathname: string): boolean {
+  if (area === INBOX_MENU_CODE || area === `${INBOX_MENU_CODE}_page` || area === 'left_menu' || area.startsWith(`${INBOX_MENU_CODE}`)) return true;
+  return new RegExp(`/(widget_page|widgets?|page)/${INBOX_MENU_CODE}(/|$)`).test(pathname) || pathname.includes(`/${INBOX_MENU_CODE}/`);
+}
 export const INBOX_CSS_HOST = 'rfm-inbox-host';
 
 /** Контейнер страницы раздела: рабочая область amo, иначе своя на всю ширину. */
@@ -1042,7 +1047,8 @@ export function createCallbacks(self: AmoWidgetSelf, apiUrl: string = __API_URL_
     bind_actions: safe(() => undefined),
     render: safe(() => {
       const area = self.system?.().area ?? '';
-      if (area === INBOX_MENU_CODE || area === `${INBOX_MENU_CODE}_page` || area === 'left_menu') {
+      // Страница раздела: amo передаёт код пункта меню в area; на всякий случай смотрим и на адрес страницы.
+      if (isInboxPage(area, window.location?.pathname ?? '')) {
         bindTemplates();
         renderInbox();
         return;

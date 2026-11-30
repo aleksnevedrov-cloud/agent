@@ -3,7 +3,7 @@
     "name": "widget.name",
     "description": "widget.description",
     "short_description": "widget.short_description",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "interface_version": 2,
     "init_once": false,
     "locale": [
@@ -36,7 +36,7 @@
   "left_menu": {
     "rfm_inbox": {
       "title": "left_menu.title",
-      "icon": "images/logo_min.png",
+      "icon": "images/menu.svg",
       "sort": {
         "after": "leads"
       }
