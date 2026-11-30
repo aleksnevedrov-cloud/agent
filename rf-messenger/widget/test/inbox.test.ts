@@ -195,10 +195,10 @@ describe('раздел «Rf Messenger»', () => {
   });
 
   it('без set_badge значок рисуется у ссылки раздела; без рабочей области — свой контейнер', () => {
-    document.body.innerHTML = `<a href="/widgets/${INBOX_MENU_CODE}">Rf Messenger</a>`;
+    document.body.innerHTML = `<div class="nav__menu__item rfm-nav-item"><a href="javascript:void(0)"><div class="nav__menu__item__icon rfm-nav-icon"></div><div class="nav__menu__item__title">Rf Messenger</div></a></div>`;
     const self = { get_settings: () => ({ widget_code: 'rfm' }), $authorizedAjax: () => Promise.resolve({}) } as AmoWidgetSelf;
     setMenuBadge(self, 5);
-    expect(document.querySelector('.rfm-menu-badge')!.textContent).toBe('5');
+    expect(document.querySelector('.rfm-nav-icon .rfm-menu-badge')!.textContent).toBe('5');
     setMenuBadge(self, 0);
     expect((document.querySelector('.rfm-menu-badge') as HTMLElement).style.display).toBe('none');
     const host = inboxHost(document, 'rfm');
@@ -215,61 +215,147 @@ describe('раздел «Rf Messenger»', () => {
     expect(isInboxPage('', '/settings/widgets/')).toBe(false);
   });
 
-  it('пункт встаёт после «Сделки» по образцу системных, не дублируется; клик открывает раздел поверх страницы, крестик закрывает; значок счётчика на пункте', async () => {
-    document.body.innerHTML = `<ul class="nav__menu"><li class="nav__menu__item"><a class="nav__menu__link" href="/dashboard/"><span class="nav__menu__icon">i</span><span class="nav__menu__title">Рабочий стол</span></a></li><li class="nav__menu__item"><a class="nav__menu__link" href="/leads/"><span class="nav__menu__icon">i</span><span class="nav__menu__title">Сделки</span></a></li><li class="nav__menu__item"><a class="nav__menu__link" href="/todo/"><span class="nav__menu__icon">i</span><span class="nav__menu__title">Задачи</span></a></li></ul><div id="page"></div>`;
+  const AMO_NAV = `<ul class="nav__menu">
+<div class="nav__menu__item" data-entity="dashboard"><a class="nav__menu__item__link" href="/dashboard/"><div class="nav__menu__item__icon icon-dashboard"><span class="js-notifications_counter nav__notifications__counter"></span></div><div class="nav__menu__item__title">Рабочий стол</div></a></div>
+<div class="nav__menu__item nav__menu__item-selected" data-entity="leads"><a class="nav__menu__item__link" href="/leads/"><div class="nav__menu__item__icon icon-leads"><span class="js-notifications_counter nav__notifications__counter"></span></div><div class="nav__menu__item__title">Сделки</div></a></div>
+<div class="nav__menu__item" data-entity="todo"><a class="nav__menu__item__link" href="/todo/"><div class="nav__menu__item__icon icon-todo"></div><div class="nav__menu__item__title">Задачи</div></a></div>
+<div class="nav__menu__item" data-entity="settings"><a class="nav__menu__item__link" href="/settings/"><div class="nav__menu__item__icon icon-settings"></div><div class="nav__menu__item__title">Настройки</div></a></div>
+</ul><div id="page"></div>`;
+  const resetFlags = () => {
+    const w = window as Window & { __rfmBadge?: boolean; __rfmMenuWatch?: () => void };
+    w.__rfmBadge = false;
+    w.__rfmMenuWatch?.();
+    w.__rfmMenuWatch = undefined;
+  };
+  const titles = () => Array.from(document.querySelectorAll('.nav__menu > .nav__menu__item')).map((el) => el.querySelector('.nav__menu__item__title')?.textContent?.trim());
+
+  it('ТЗ 30.11: пункт — div как у системных, сразу после «Сделки» (data-entity=leads), без data-entity и своих стилей; счётчик в стиле amo, скрыт при 0; не дублируется', async () => {
+    document.body.innerHTML = AMO_NAV;
     const calls: Calls = [];
     const self = fakeSelf(responses(calls), calls);
     delete (self as Partial<AmoWidgetSelf>).set_badge;
     delete (self as Partial<AmoWidgetSelf>).system;
-    // Флаги «один раз на страницу» остались от прошлых тестов.
-    const w = window as Window & { __rfmBadge?: boolean; __rfmMenuTimer?: number };
-    w.__rfmBadge = false;
-    if (w.__rfmMenuTimer) clearInterval(w.__rfmMenuTimer);
-    w.__rfmMenuTimer = undefined;
+    resetFlags();
     const cb = createCallbacks(self, 'https://chat.example.ru');
     cb.init?.();
     cb.init?.();
-    const items = Array.from(document.querySelectorAll('.nav__menu > li')).map((li) => li.querySelector('[class*="title"]')?.textContent?.trim());
-    expect(items).toEqual(['Рабочий стол', 'Сделки', 'Rf Messenger', 'Задачи']);
-    const link = document.querySelector<HTMLElement>(`a[href="#${INBOX_MENU_CODE}"]`)!;
-    expect(link.className).toBe('nav__menu__link');
-    expect(link.querySelector('svg')).not.toBeNull();
+    expect(titles()).toEqual(['Рабочий стол', 'Сделки', 'Rf Messenger', 'Задачи', 'Настройки']);
+    const item = document.querySelector<HTMLElement>('.rfm-nav-item')!;
+    expect(item.tagName).toBe('DIV');
+    expect(item.className).toBe('nav__menu__item rfm-nav-item');
+    expect(item.hasAttribute('data-entity')).toBe(false);
+    const link = item.querySelector<HTMLAnchorElement>('a')!;
+    expect(link.className).toBe('nav__menu__item__link rfm-nav-link');
+    expect(link.getAttribute('href')).toBe('javascript:void(0)');
+    expect(link.getAttribute('style')).toBeNull();
+    expect(item.querySelector('.nav__menu__item__title')!.getAttribute('style')).toBeNull();
+    expect(item.querySelector('.nav__menu__item__title')!.textContent).toBe('Rf Messenger');
+    const icon = item.querySelector<HTMLElement>('.nav__menu__item__icon.rfm-nav-icon')!;
+    expect(icon.querySelector('svg')!.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(icon.querySelector('svg')!.getAttribute('stroke')).toBe('currentColor');
+    expect(icon.querySelector('svg circle')).not.toBeNull();
+    expect(document.querySelectorAll('.rfm-nav-item')).toHaveLength(1);
+    // Счётчик — класс amo внутри значка; скрыт, пока 0.
+    const badge = icon.querySelector<HTMLElement>('.nav__notifications__counter.rfm-menu-badge')!;
+    expect(badge.style.display).toBe('none');
     await tick();
-    expect(link.querySelector('.rfm-menu-badge')!.textContent).toBe('1');
-    link.click();
+    expect(badge.textContent).toBe('1');
+    expect(badge.style.display).toBe('');
+    setMenuBadge(self, 0);
+    expect(badge.style.display).toBe('none');
+    cb.destroy?.();
+  });
+
+  it('ТЗ 30.11: клик ловится на захвате — адрес не меняется, обработчик меню amo не срабатывает; раздел открыт, пункт подсвечен, «Сделки» нет; закрытие снимает подсветку', async () => {
+    document.body.innerHTML = AMO_NAV;
+    const calls: Calls = [];
+    const self = fakeSelf(responses(calls), calls);
+    delete (self as Partial<AmoWidgetSelf>).set_badge;
+    delete (self as Partial<AmoWidgetSelf>).system;
+    resetFlags();
+    // «Роутер» amo: делегированный обработчик на меню, который при клике по ссылке меняет адрес.
+    let amoRouterCalls = 0;
+    document.querySelector('.nav__menu')!.addEventListener('click', () => void amoRouterCalls++);
+    const cb = createCallbacks(self, 'https://chat.example.ru');
+    cb.init?.();
+    const before = window.location.pathname;
+    const ev = new MouseEvent('click', { bubbles: true, cancelable: true });
+    document.querySelector<HTMLElement>('.rfm-nav-item .nav__menu__item__title')!.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(amoRouterCalls).toBe(0);
+    expect(window.location.pathname).toBe(before);
     await tick();
     await tick();
     const host = document.getElementById('rfm-inbox-host')!;
     expect(host.style.position).toBe('fixed');
-    expect(host.querySelector('.rfm-ib-row')).not.toBeNull();
     expect(host.querySelectorAll('.rfm-ib-row')).toHaveLength(3);
+    const item = document.querySelector<HTMLElement>('.rfm-nav-item')!;
+    expect(item.classList.contains('nav__menu__item-selected')).toBe(true);
+    expect(document.querySelector('[data-entity="leads"]')!.classList.contains('nav__menu__item-selected')).toBe(false);
+    // Крестик: раздел закрыт, подсветка вернулась «Сделкам».
     host.querySelector<HTMLElement>('.rfm-inbox-close')!.click();
     expect(document.getElementById('rfm-inbox-host')).toBeNull();
-    // Повторный клик открывает заново; Esc закрывает.
-    link.click();
+    expect(item.classList.contains('nav__menu__item-selected')).toBe(false);
+    expect(document.querySelector('[data-entity="leads"]')!.classList.contains('nav__menu__item-selected')).toBe(true);
+    // Повторный клик открывает, второй — закрывает; Esc тоже закрывает.
+    item.querySelector<HTMLElement>('a')!.click();
     await tick();
     expect(document.getElementById('rfm-inbox-host')).not.toBeNull();
+    item.querySelector<HTMLElement>('a')!.click();
+    expect(document.getElementById('rfm-inbox-host')).toBeNull();
+    item.querySelector<HTMLElement>('a')!.click();
+    await tick();
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     expect(document.getElementById('rfm-inbox-host')).toBeNull();
+    // Переход в другой раздел amo (popstate) закрывает раздел и снимает подсветку.
+    item.querySelector<HTMLElement>('a')!.click();
+    await tick();
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    expect(document.getElementById('rfm-inbox-host')).toBeNull();
+    expect(item.classList.contains('nav__menu__item-selected')).toBe(false);
+    cb.destroy?.();
+  });
+
+  it('ТЗ 30.11: amo перерисовал меню — наблюдатель возвращает пункт после «Сделок» без таймера; пункт, ушедший в конец, переставляется', async () => {
+    document.body.innerHTML = AMO_NAV;
+    const calls: Calls = [];
+    const self = fakeSelf(responses(calls), calls);
+    delete (self as Partial<AmoWidgetSelf>).set_badge;
+    delete (self as Partial<AmoWidgetSelf>).system;
+    resetFlags();
+    const cb = createCallbacks(self, 'https://chat.example.ru');
+    cb.init?.();
+    const nav = document.querySelector<HTMLElement>('.nav__menu')!;
+    // 1. Пункт удалили (перерисовка) — вернулся на место.
+    document.querySelector('.rfm-nav-item')!.remove();
+    await tick();
+    expect(titles()).toEqual(['Рабочий стол', 'Сделки', 'Rf Messenger', 'Задачи', 'Настройки']);
+    // 2. Пункт ушёл в конец — переставлен после «Сделок».
+    nav.appendChild(document.querySelector('.rfm-nav-item')!);
+    await tick();
+    expect(titles()).toEqual(['Рабочий стол', 'Сделки', 'Rf Messenger', 'Задачи', 'Настройки']);
+    expect(document.querySelectorAll('.rfm-nav-item')).toHaveLength(1);
+    // 3. Меню пересоздано целиком, старого пункта нет — пункт добавлен в новое.
+    document.body.innerHTML = AMO_NAV;
+    cb.init?.();
+    expect(titles()).toEqual(['Рабочий стол', 'Сделки', 'Rf Messenger', 'Задачи', 'Настройки']);
+    expect((window as Window & { __rfmMenuTimer?: number }).__rfmMenuTimer).toBeUndefined();
     cb.destroy?.();
   });
 
   it('everywhere: на списках и рабочем столе виджет только ставит пункт меню и значок, ничего не рисует', async () => {
-    document.body.innerHTML = '<ul class="nav__menu"><li class="nav__menu__item"><a class="nav__menu__link" href="/leads/"><span class="nav__menu__icon">i</span><span class="nav__menu__title">Сделки</span></a></li></ul><div class="list"></div>';
+    document.body.innerHTML = AMO_NAV.replace('<div id="page"></div>', '<div class="list"></div>');
     const calls: Calls = [];
     const self = fakeSelf(responses(calls), calls);
     delete (self as Partial<AmoWidgetSelf>).set_badge;
     self.system = () => ({ area: 'llist' });
-    const w = window as Window & { __rfmBadge?: boolean; __rfmMenuTimer?: number };
-    w.__rfmBadge = false;
-    if (w.__rfmMenuTimer) clearInterval(w.__rfmMenuTimer);
-    w.__rfmMenuTimer = undefined;
+    resetFlags();
     const cb = createCallbacks(self, 'https://chat.example.ru');
     cb.init?.();
     cb.render?.();
     cb.bind_actions?.();
     await tick();
-    expect(document.querySelector(`a[href="#${INBOX_MENU_CODE}"]`)).not.toBeNull();
+    expect(document.querySelector('.rfm-nav-item')).not.toBeNull();
     expect(document.querySelector('.rfm-card-panel')).toBeNull();
     expect(document.getElementById('rfm-inbox-host')).toBeNull();
     expect(document.querySelector('.rfm-cw')).toBeNull();

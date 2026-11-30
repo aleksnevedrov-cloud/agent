@@ -977,45 +977,98 @@ export function inboxHost(doc: Document, widgetCode: string): HTMLElement {
   return host;
 }
 
-/** Селекторы левого меню amoCRM: список пунктов и пункт «Сделки», после которого встаёт наш. */
+/** Селекторы левого меню amoCRM. */
 export const NAV_SELECTORS = ['ul.nav__menu', '.nav__menu', '#nav_menu ul', 'nav ul'];
-const MENU_ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H8l-4 4z"/></svg>';
+/** Значок пункта: облачко переписки с дверью внутри, контур как у системных иконок amo, цвет — currentColor. */
+export const MENU_ICON =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4.5h16a1.5 1.5 0 0 1 1.5 1.5v10a1.5 1.5 0 0 1-1.5 1.5H10l-4.5 3.5v-3.5H4A1.5 1.5 0 0 1 2.5 16V6A1.5 1.5 0 0 1 4 4.5z"/><path d="M9.5 15V8a.8.8 0 0 1 .8-.8h3.4a.8.8 0 0 1 .8.8v7"/><circle cx="13" cy="11.3" r=".55" fill="currentColor" stroke="none"/></svg>';
+const MENU_ITEM_SELECTED = 'nav__menu__item-selected';
 
 /**
  * Пункт «Rf Messenger» в левом меню для частной интеграции (документация amoCRM: пункт через manifest доступен только
- * публичным интеграциям с техническим аккаунтом). Виджет добавляет пункт сам по образцу системных и рисует раздел
- * поверх рабочей области. Возвращает ссылку пункта; повторный вызов ничего не дублирует.
+ * публичным интеграциям с техническим аккаунтом). Разметка — как у системных пунктов (div.nav__menu__item →
+ * a.nav__menu__item__link → div.nav__menu__item__icon + div.nav__menu__item__title), без data-entity, чтобы роутер amo
+ * его не трогал; клик ловится на фазе захвата и не доходит до обработчика меню amo. Встаёт сразу после «Сделки»
+ * (div[data-entity="leads"]). Повторный вызов ничего не дублирует, а ушедший с места пункт возвращает после «Сделок».
  */
 export function injectMenuItem(doc: Document, onOpen: () => void): HTMLElement | null {
-  const existing = doc.querySelector<HTMLElement>(`a[href="#${INBOX_MENU_CODE}"]`);
-  if (existing) return existing;
   let nav: HTMLElement | null = null;
   for (const sel of NAV_SELECTORS) {
     nav = doc.querySelector<HTMLElement>(sel);
     if (nav) break;
   }
   if (!nav) return null;
-  const sample = nav.querySelector<HTMLElement>('li');
-  const li = doc.createElement('li');
-  li.className = `${sample?.className ?? 'nav__menu__item'} rfm-nav-item`.trim();
-  const a = doc.createElement('a');
-  a.className = sample?.querySelector('a')?.className ?? 'nav__menu__link';
-  a.href = `#${INBOX_MENU_CODE}`;
-  a.title = 'Rf Messenger';
-  a.style.position = 'relative';
-  const iconCls = sample?.querySelector<HTMLElement>('[class*="icon"]')?.className ?? 'nav__menu__icon';
-  const titleCls = sample?.querySelector<HTMLElement>('[class*="title"]')?.className ?? 'nav__menu__title';
-  a.innerHTML = `<span class="${esc(iconCls)}" style="display:flex;align-items:center;justify-content:center">${MENU_ICON}</span><span class="${esc(titleCls)}">Rf Messenger</span>`;
-  a.addEventListener('click', (e) => {
-    e.preventDefault();
-    onOpen();
+  const leads = nav.querySelector<HTMLElement>('[data-entity="leads"]');
+  let item = nav.querySelector<HTMLElement>('.rfm-nav-item');
+  if (!item) {
+    item = doc.createElement('div');
+    item.className = 'nav__menu__item rfm-nav-item';
+    item.innerHTML = `<a class="nav__menu__item__link rfm-nav-link" href="javascript:void(0)" title="Rf Messenger"><div class="nav__menu__item__icon rfm-nav-icon">${MENU_ICON}<span class="nav__notifications__counter rfm-menu-badge" style="display:none"></span></div><div class="nav__menu__item__title">Rf Messenger</div></a>`;
+    const icon = item.querySelector<HTMLElement>('.rfm-nav-icon');
+    if (icon) icon.style.cssText = 'display:flex;align-items:center;justify-content:center';
+    item.addEventListener(
+      'click',
+      (e) => {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        onOpen();
+      },
+      true,
+    );
+  }
+  // На месте — сразу после «Сделки»; нет «Сделок» — вторым пунктом; пустое меню — в конец.
+  const wanted = leads && leads.parentElement === nav ? leads.nextElementSibling : nav.children[1] ?? null;
+  if (item.parentElement !== nav || (wanted !== item && leads)) {
+    if (leads && leads.parentElement === nav) leads.after(item);
+    else if (nav.children[1] && nav.children[1] !== item) nav.children[1].before(item);
+    else nav.appendChild(item);
+  }
+  return item;
+}
+
+/** Подсветка пункта как выбранного раздела (класс amo), снимается при закрытии раздела. */
+export function setMenuSelected(doc: Document, selected: boolean): void {
+  const item = doc.querySelector<HTMLElement>('.rfm-nav-item');
+  if (!item) return;
+  if (selected) {
+    // Один выбранный пункт: снимаем подсветку с системных, запомнив, чтобы вернуть при закрытии.
+    for (const el of Array.from(doc.querySelectorAll<HTMLElement>(`.${MENU_ITEM_SELECTED}:not(.rfm-nav-item)`))) {
+      el.classList.remove(MENU_ITEM_SELECTED);
+      el.dataset.rfmWasSelected = '1';
+    }
+    item.classList.add(MENU_ITEM_SELECTED);
+  } else {
+    item.classList.remove(MENU_ITEM_SELECTED);
+    for (const el of Array.from(doc.querySelectorAll<HTMLElement>('[data-rfm-was-selected]'))) {
+      el.classList.add(MENU_ITEM_SELECTED);
+      delete el.dataset.rfmWasSelected;
+    }
+  }
+}
+
+/**
+ * Следит за меню: amo перерисовывает его при переходах, пункт может пропасть или уйти в конец — возвращаем на место.
+ * Без таймера: MutationObserver на списке меню; если списка ещё нет — наблюдаем за body до его появления.
+ */
+export function watchMenu(doc: Document, ensure: () => void): () => void {
+  if (typeof MutationObserver === 'undefined') return () => undefined;
+  let target: Node | null = null;
+  for (const sel of NAV_SELECTORS) {
+    target = doc.querySelector(sel);
+    if (target) break;
+  }
+  const observer = new MutationObserver(() => {
+    if (busy) return;
+    busy = true;
+    try {
+      ensure();
+    } finally {
+      busy = false;
+    }
   });
-  li.appendChild(a);
-  // После «Сделки» (как sort.after=leads в манифесте), иначе — в конец.
-  const leads = nav.querySelector<HTMLElement>('a[href^="/leads"]')?.closest('li') ?? null;
-  if (leads?.parentElement === nav) leads.insertAdjacentElement('afterend', li);
-  else nav.appendChild(li);
-  return a;
+  let busy = false;
+  observer.observe(target ?? doc.body, { childList: true, subtree: !target });
+  return () => observer.disconnect();
 }
 
 /** Раздел поверх рабочей области amoCRM с кнопкой закрытия (для пункта, добавленного виджетом). */
@@ -1034,7 +1087,7 @@ export function inboxOverlay(doc: Document, widgetCode: string, onClose: () => v
   return host;
 }
 
-/** Значок у пункта меню: amo set_badge, иначе свой элемент у ссылки раздела. */
+/** Счётчик на пункте меню: amo set_badge, если есть, иначе свой элемент в стиле amo (nav__notifications__counter); при 0 скрыт. */
 export function setMenuBadge(self: AmoWidgetSelf, count: number, doc: Document = document): void {
   if (typeof self.set_badge === 'function') {
     try {
@@ -1044,15 +1097,13 @@ export function setMenuBadge(self: AmoWidgetSelf, count: number, doc: Document =
       /* старый amo без set_badge */
     }
   }
-  const link = doc.querySelector<HTMLElement>(`[href*="${INBOX_MENU_CODE}"], [data-entity="${INBOX_MENU_CODE}"], .nav__menu__item[data-code="${INBOX_MENU_CODE}"]`);
-  if (!link) return;
-  let b = link.querySelector<HTMLElement>('.rfm-menu-badge');
+  const item = doc.querySelector<HTMLElement>('.rfm-nav-item');
+  if (!item) return;
+  let b = item.querySelector<HTMLElement>('.rfm-menu-badge');
   if (!b) {
     b = doc.createElement('span');
-    b.className = 'rfm-menu-badge';
-    b.style.cssText = 'position:absolute;top:4px;right:6px;min-width:16px;height:16px;border-radius:8px;background:#e5484d;color:#fff;font:600 10px/16px Arial,sans-serif;text-align:center;padding:0 4px';
-    link.style.position = link.style.position || 'relative';
-    link.appendChild(b);
+    b.className = 'nav__notifications__counter rfm-menu-badge';
+    (item.querySelector('.rfm-nav-icon') ?? item).appendChild(b);
   }
   b.textContent = count > 99 ? '99+' : String(count);
   b.style.display = count > 0 ? '' : 'none';
@@ -1107,6 +1158,8 @@ export function createCallbacks(self: AmoWidgetSelf, apiUrl: string = __API_URL_
     stopInbox = null;
     document.getElementById(INBOX_CSS_HOST)?.remove();
     document.removeEventListener('keydown', onOverlayKey);
+    window.removeEventListener('popstate', closeOverlay);
+    setMenuSelected(document, false);
   };
   const onOverlayKey = (e: KeyboardEvent) => {
     if (e.key === 'Escape' && overlayOpen && !document.querySelector('.rfm-cw-menu, .rfm-ib-menu, .rfm-cw-overlay:not(:empty)')) closeOverlay();
@@ -1120,12 +1173,16 @@ export function createCallbacks(self: AmoWidgetSelf, apiUrl: string = __API_URL_
     stopInbox?.();
     void mountInbox(chat, mount, { onBadge: (n) => setMenuBadge(self, n) }).then((stop) => (stopInbox = stop));
     document.addEventListener('keydown', onOverlayKey);
+    // Переход в другой раздел amo (адрес сменился) — раздел закрывается, подсветка снимается.
+    window.addEventListener('popstate', closeOverlay);
+    setMenuSelected(document, true);
   };
   const ensureMenuItem = () => {
-    const flag = window as Window & { __rfmMenuTimer?: number };
+    const flag = window as Window & { __rfmMenuWatch?: () => void };
     injectMenuItem(document, openOverlay);
-    // amo перерисовывает меню при переходах по разделам — проверяем раз в 5 с и добавляем пункт заново.
-    if (!flag.__rfmMenuTimer) flag.__rfmMenuTimer = window.setInterval(() => void injectMenuItem(document, openOverlay), 5000);
+    if (overlayOpen) setMenuSelected(document, true);
+    // amo перерисовывает меню при переходах — наблюдатель возвращает пункт на место, без таймера.
+    if (!flag.__rfmMenuWatch) flag.__rfmMenuWatch = watchMenu(document, () => void (injectMenuItem(document, openOverlay), overlayOpen && setMenuSelected(document, true)));
   };
   return {
     init: safe(() => {
