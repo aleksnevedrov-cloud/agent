@@ -406,6 +406,54 @@ export class AmoRest {
     return !LEAD_CLOSED_STATUSES.has(statusId);
   }
 
+  /**
+   * Владельцы чатов для раздела «Rf Messenger»: по каждому чату API чатов — контакт и сотрудники, которым чат виден
+   * (ответственный за контакт и ответственные открытых сделок контакта). Пачками по 40: привязки чатов → контакты → сделки.
+   * Чата нет в ответе — контакт не привязан (null).
+   */
+  async chatOwners(accountId: number, amojoChatIds: readonly string[]): Promise<Map<string, { contactId: number; userIds: number[] } | null>> {
+    const out = new Map<string, { contactId: number; userIds: number[] } | null>();
+    const chunks = <T>(a: readonly T[]) => Array.from({ length: Math.ceil(a.length / 40) }, (_, i) => a.slice(i * 40, i * 40 + 40));
+    const contactOf = new Map<string, number>();
+    for (const part of chunks(amojoChatIds)) {
+      const r = await this.request<{ _embedded?: { chats?: { chat_id: string; contact_id: number }[] } }>(
+        accountId,
+        'GET',
+        `/api/v4/contacts/chats?${part.map((id) => `chat_id[]=${encodeURIComponent(id)}`).join('&')}`,
+      );
+      for (const c of r._embedded?.chats ?? []) if (!contactOf.has(c.chat_id)) contactOf.set(c.chat_id, c.contact_id);
+    }
+    const contacts = new Map<number, { responsible: number; leadIds: number[] }>();
+    for (const part of chunks([...new Set(contactOf.values())])) {
+      const r = await this.request<{ _embedded?: { contacts?: { id: number; responsible_user_id?: number; _embedded?: { leads?: { id: number }[] } }[] } }>(
+        accountId,
+        'GET',
+        `/api/v4/contacts?with=leads&${part.map((id) => `filter[id][]=${id}`).join('&')}`,
+      );
+      for (const c of r._embedded?.contacts ?? []) contacts.set(c.id, { responsible: Number(c.responsible_user_id ?? 0), leadIds: (c._embedded?.leads ?? []).map((l) => l.id) });
+    }
+    const leadOwner = new Map<number, number>();
+    for (const part of chunks([...new Set([...contacts.values()].flatMap((c) => c.leadIds))])) {
+      const r = await this.request<{ _embedded?: { leads?: { id: number; responsible_user_id?: number; status_id?: number }[] } }>(
+        accountId,
+        'GET',
+        `/api/v4/leads?${part.map((id) => `filter[id][]=${id}`).join('&')}`,
+      );
+      for (const l of r._embedded?.leads ?? []) if (AmoRest.isOpenLead(Number(l.status_id ?? 0))) leadOwner.set(l.id, Number(l.responsible_user_id ?? 0));
+    }
+    for (const id of amojoChatIds) {
+      const contactId = contactOf.get(id);
+      const c = contactId ? contacts.get(contactId) : undefined;
+      if (!contactId || !c) {
+        out.set(id, null);
+        continue;
+      }
+      const userIds = [c.responsible, ...c.leadIds.map((l) => leadOwner.get(l) ?? 0)].filter((n) => n > 0);
+      out.set(id, { contactId, userIds: [...new Set(userIds)] });
+    }
+    return out;
+  }
+
   /** Контакты, к которым привязан чат API чатов. */
   async chatContacts(accountId: number, amojoChatId: string): Promise<number[]> {
     const r = await this.request<{ _embedded?: { chats?: { contact_id: number }[] } }>(accountId, 'GET', `/api/v4/contacts/chats?chat_id[]=${encodeURIComponent(amojoChatId)}`);

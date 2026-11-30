@@ -21,6 +21,11 @@ const amoFetch = (async (input: string | URL | Request, init?: RequestInit) => {
     return json({ access_token: `access-${tokenN}`, refresh_token: `refresh-${tokenN}`, expires_in: tokenN === 1 ? 60 : 86400 });
   }
   if (url.endsWith('/api/v4/account')) return json({ id: 31337 });
+  if (url.includes('/api/v4/contacts/chats?chat_id[]=ch-a')) return json({ _embedded: { chats: [{ chat_id: 'ch-a', contact_id: 11 }, { chat_id: 'ch-b', contact_id: 12 }] } });
+  if (url.includes('/api/v4/contacts?with=leads')) {
+    return json({ _embedded: { contacts: [{ id: 11, responsible_user_id: 7, _embedded: { leads: [{ id: 501 }, { id: 502 }] } }, { id: 12, responsible_user_id: 0, _embedded: { leads: [] } }] } });
+  }
+  if (url.includes('/api/v4/leads?filter')) return json({ _embedded: { leads: [{ id: 501, responsible_user_id: 9, status_id: 1 }, { id: 502, responsible_user_id: 8, status_id: 142 }] } });
   if (url.includes('/api/v4/users?with=amojo_id')) {
     return json({ _embedded: { users: [{ id: 7, name: 'Александр', amojo_id: 'amojo-user-7' }, { id: 8, name: '  ', amojo_id: 'amojo-user-8' }, { id: 9, name: 'Юля' }] } });
   }
@@ -111,5 +116,14 @@ describe('REST amoCRM (OAuth интеграции)', () => {
     expect(calls.filter((c) => c.url.includes('/api/v4/users?with=amojo_id'))).toHaveLength(1); // неизвестный id не перечитывает список чаще раза в минуту
     expect(await r.userName(31337, 7)).toBe('Александр'); // из того же кэша, без запроса /users/7
     expect(calls.some((c) => /\/api\/v4\/users\/7/.test(c.url))).toBe(false);
+  });
+
+  it('владельцы чатов: ответственный контакта и открытых сделок; закрытая сделка не считается; без контакта — null', async () => {
+    const r = rest();
+    await r.exchangeCode('rfdveri.amocrm.ru', 'code', () => true);
+    const o = await r.chatOwners(31337, ['ch-a', 'ch-b', 'ch-none']);
+    expect(o.get('ch-a')).toEqual({ contactId: 11, userIds: [7, 9] });
+    expect(o.get('ch-b')).toEqual({ contactId: 12, userIds: [] });
+    expect(o.get('ch-none')).toBeNull();
   });
 });

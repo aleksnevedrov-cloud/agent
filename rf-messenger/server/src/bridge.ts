@@ -591,6 +591,32 @@ export class Bridge {
    * (процесс перезапустился между сохранением и постановкой в очередь). Повтор безопасен:
    * jobId тот же, а deliverToAmo не отправляет уже переданное.
    */
+  /**
+   * Сверка владельцев чатов с amoCRM (кто видит чат в разделе): до limit давно не сверенных чатов за проход.
+   * Ошибка amo по аккаунту — чаты остаются как были и будут сверены в следующий проход.
+   */
+  async syncChatOwners(limit = 200, olderThanMs = 5 * 60_000): Promise<number> {
+    const rest = this.d.rest;
+    if (!rest) return 0;
+    const chats = await this.d.store.chatsForOwnerSync(limit, olderThanMs);
+    const byAccount = new Map<number, Chat[]>();
+    for (const c of chats) byAccount.set(c.accountId, [...(byAccount.get(c.accountId) ?? []), c]);
+    let done = 0;
+    for (const [accountId, list] of byAccount) {
+      try {
+        const owners = await rest.chatOwners(accountId, list.map((c) => c.amojoChatId ?? ''));
+        for (const c of list) {
+          const o = owners.get(c.amojoChatId ?? '') ?? null;
+          await this.d.store.setChatOwners(c.id, o?.contactId ?? null, o?.userIds ?? []);
+          done++;
+        }
+      } catch (err) {
+        this.d.log.warn({ accountId, err: (err as Error).message }, 'владельцы чатов не сверены с amoCRM');
+      }
+    }
+    return done;
+  }
+
   async requeueStuckInbound(olderThanSec: number = STUCK_INBOUND_AFTER_SEC): Promise<number> {
     const ids = await this.d.store.stuckInboundIds(olderThanSec);
     for (const id of ids) await this.d.queue.add('to-amo', { messageId: id }, { jobId: `to-amo-${id}` });

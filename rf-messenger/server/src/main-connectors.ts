@@ -238,11 +238,16 @@ const healthTimer = setInterval(() => void healthTick().catch((err: Error) => lo
 const requeue = () => void bridge.requeueStuckInbound().catch((err: Error) => log.error({ err: err.message }, 'повтор зависших входящих'));
 requeue();
 const requeueTimer = setInterval(requeue, 5 * 60_000);
+// Кто видит чат в разделе «Rf Messenger»: сверка ответственных с amoCRM раз в 2 минуты.
+const syncOwners = () => void bridge.syncChatOwners().catch((err: Error) => log.error({ err: err.message }, 'сверка владельцев чатов'));
+syncOwners();
+const ownersTimer = setInterval(syncOwners, 2 * 60_000);
 log.info({}, 'connectors запущен');
 
 const shutdown = async () => {
   clearInterval(timer);
   clearInterval(healthTimer);
+  clearInterval(ownersTimer);
   clearInterval(requeueTimer);
   await worker.close();
   await mediaWorker.close();

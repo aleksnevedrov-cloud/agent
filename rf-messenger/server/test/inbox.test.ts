@@ -233,3 +233,77 @@ describe('раздел Rf Messenger: список, фильтры, поиск, �
     expect((await app.inject({ method: 'POST', url: `/inbox/v1/chats/999999/lead`, headers: h, payload: {} })).statusCode).toBe(404);
   });
 });
+
+describe('видимость чатов в разделе: менеджер — свои, администратор — все (30.11.2026)', () => {
+  it('менеджер видит чаты, где он ответственный, и ещё не распределённые; чужие — нет ни в списке, ни в счётчике, ни по id; администратор — все', async () => {
+    await inbound('1', 'a'); // ответственный — MANAGER
+    await inbound('2', 'a'); // ответственный — OTHER
+    await inbound('3', 'a'); // не сверен с amoCRM — виден всем
+    const all = await list(await admin());
+    const id = (ext: string) => row(all, ext).id;
+    await t.store.setChatOwners(id('1'), 101, [MANAGER]);
+    await t.store.setChatOwners(id('2'), 102, [OTHER, 12345]);
+
+    expect((await list(await admin())).chats.map((c: any) => c.title).sort()).toEqual(['Клиент 1', 'Клиент 2', 'Клиент 3']);
+    expect((await list(await manager())).chats.map((c: any) => c.title).sort()).toEqual(['Клиент 1', 'Клиент 3']);
+    expect((await list(await other())).chats.map((c: any) => c.title).sort()).toEqual(['Клиент 2', 'Клиент 3']);
+
+    const cnt = async (h: Record<string, string>) => (await app.inject({ method: 'GET', url: '/inbox/v1/counters', headers: h })).json().unansweredChats;
+    expect(await cnt(await admin())).toBe(3);
+    expect(await cnt(await manager())).toBe(2);
+
+    // Чужой чат по id — 404, свой — 200 (доступ выдаётся только к показанным в списке).
+    const h = await manager();
+    expect((await app.inject({ method: 'GET', url: `/chat/v1/chats/${id('2')}/messages`, headers: h })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'GET', url: `/chat/v1/chats/${id('1')}/messages`, headers: h })).statusCode).toBe(200);
+    // Поиск тоже не показывает чужие.
+    expect((await list(h, '?q=Клиент')).chats.map((c: any) => c.title).sort()).toEqual(['Клиент 1', 'Клиент 3']);
+  });
+
+  it('SSE раздела у менеджера: события только по видимым ему чатам', async () => {
+    await inbound('1', 'a');
+    await inbound('2', 'a');
+    const all = await list(await admin());
+    await t.store.setChatOwners(row(all, '1').id, 101, [MANAGER]);
+    await t.store.setChatOwners(row(all, '2').id, 102, [OTHER]);
+    const session = (await app.inject({ method: 'POST', url: '/chat/v1/session', headers: await manager() })).json();
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const addr = app.server.address() as { port: number };
+    const ac = new AbortController();
+    const res = await fetch(`http://127.0.0.1:${addr.port}/chat/v1/events?session=${session.token}&scope=inbox`, { signal: ac.signal });
+    const reader = res.body!.getReader();
+    const read = async () => new TextDecoder().decode((await reader.read()).value);
+    await read();
+    await inbound('2', 'b', 'чужой');
+    await inbound('1', 'b', 'свой');
+    let chunk = '';
+    for (let i = 0; i < 8 && !chunk.includes(`"chatId":${row(all, '1').id}`); i++) chunk += await read();
+    expect(chunk).toContain(`"chatId":${row(all, '1').id}`);
+    expect(chunk).not.toContain(`"chatId":${row(all, '2').id}`);
+    ac.abort();
+  });
+
+  it('сверка с amoCRM: ответственные контакта и открытых сделок становятся владельцами; ошибка amo — чаты не трогаются', async () => {
+    await inbound('1', 'a');
+    await inbound('2', 'a');
+    const chats = (await list(await admin())).chats;
+    for (const c of chats) await t.db.query("UPDATE chats SET amojo_chat_id = 'amojo-' || id WHERE id = $1", [c.id]);
+    const calls: string[][] = [];
+    const sync = (chatOwners: unknown) => new Bridge({ ...t.bridgeDeps, rest: { ...(rest as any), chatOwners } as AmoRest });
+    const ok = sync(async (_a: number, ids: string[]) => {
+      calls.push(ids);
+      return new Map(ids.map((id, i) => [id, i === 0 ? { contactId: 55, userIds: [MANAGER, 12] } : null]));
+    });
+    expect(await ok.syncChatOwners()).toBe(2);
+    expect(calls).toHaveLength(1);
+    const after = await Promise.all(chats.map((c: any) => t.store.chatOfAccount(ACCOUNT, c.id)));
+    expect(after.map((c) => c!.ownerUserIds.sort()).sort()).toEqual([[], [12, MANAGER].sort()]);
+    // Только что сверенные не берутся повторно; сбой amo — без изменений и без исключения.
+    expect(await ok.syncChatOwners()).toBe(0);
+    await t.db.query('UPDATE chats SET owners_synced_at = NULL');
+    const failing = sync(async () => { throw new Error('HTTP 500'); });
+    expect(await failing.syncChatOwners()).toBe(0);
+    const still = await Promise.all(chats.map((c: any) => t.store.chatOfAccount(ACCOUNT, c.id)));
+    expect(still.map((c) => c!.ownerUserIds.length).sort()).toEqual([0, 2]);
+  });
+});

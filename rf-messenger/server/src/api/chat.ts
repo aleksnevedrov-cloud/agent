@@ -453,8 +453,17 @@ export async function chatRoutes(app: FastifyInstance, deps: ChatRouteDeps): Pro
       .slice(0, 50);
     const allowed = new Set<number>();
     for (const id of wanted) if (await canAccess(p, await store.chatOfAccount(p.accountId, id))) allowed.add(id);
-    // Раздел «Rf Messenger»: все сотрудники видят все чаты аккаунта (п. 26) — события по всем чатам.
-    const all = p.isAdmin || req.query.scope === 'inbox';
+    // Администратор получает события по всем чатам; раздел «Rf Messenger» у менеджера — по видимым ему чатам.
+    const all = p.isAdmin;
+    const inbox = !p.isAdmin && req.query.scope === 'inbox';
+    const seen = new Map<number, { ok: boolean; at: number }>();
+    const visible = async (chatId: number): Promise<boolean> => {
+      const c = seen.get(chatId);
+      if (c && Date.now() - c.at < 60_000) return c.ok;
+      const ok = await store.chatVisibleTo(p.accountId, chatId, { userId: p.userId, isAdmin: false }).catch(() => false);
+      seen.set(chatId, { ok, at: Date.now() });
+      return ok;
+    };
     reply.hijack();
     const raw = reply.raw;
     raw.writeHead(200, {
@@ -466,7 +475,8 @@ export async function chatRoutes(app: FastifyInstance, deps: ChatRouteDeps): Pro
     });
     raw.write(`event: ready\ndata: ${JSON.stringify({ chats: [...allowed] })}\n\n`);
     const send = (ev: ChatEvent) => {
-      if (all || allowed.has(ev.chatId)) raw.write(`data: ${JSON.stringify(ev)}\n\n`);
+      if (all || allowed.has(ev.chatId)) return void raw.write(`data: ${JSON.stringify(ev)}\n\n`);
+      if (inbox) void visible(ev.chatId).then((ok) => ok && !raw.writableEnded && raw.write(`data: ${JSON.stringify(ev)}\n\n`));
     };
     const unsubscribe = deps.events.subscribe(p.accountId, send);
     const heartbeat = setInterval(() => raw.write(': ping\n\n'), 25_000);

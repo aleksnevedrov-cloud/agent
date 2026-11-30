@@ -41,6 +41,14 @@ export interface Chat {
   closedAt: Date | null;
   pinned: boolean;
   lastInboundAt: Date | null;
+  /** Сотрудники amoCRM, которым виден чат в разделе: ответственный за контакт и за открытые сделки. Пусто — не сверено или контакта нет: видят все. */
+  ownerUserIds: number[];
+}
+
+/** Кто смотрит раздел: администратор видит все чаты, менеджер — свои и ещё не распределённые. */
+export interface Viewer {
+  userId: number;
+  isAdmin: boolean;
 }
 
 export interface Message {
@@ -116,6 +124,16 @@ const channelRow = (r: any): Channel => ({
   credentials: r.credentials,
   createdAt: r.created_at,
 });
+/**
+ * Условие видимости чата в разделе: администратору — все; менеджеру — где он среди владельцев или владельцев ещё нет
+ * (чат не сверен с amoCRM, у контакта нет ответственного, группа). Добавляет параметр в params.
+ */
+function visibleClause(viewer: Viewer | undefined, params: unknown[], alias: string): string {
+  if (!viewer || viewer.isAdmin) return '';
+  params.push(viewer.userId);
+  return `(${alias}.owner_user_ids = '{}' OR $${params.length}::bigint = ANY(${alias}.owner_user_ids))`;
+}
+
 const chatRow = (r: any): Chat => ({
   id: Number(r.id),
   accountId: Number(r.account_id),
@@ -136,6 +154,7 @@ const chatRow = (r: any): Chat => ({
   closedAt: r.closed_at ?? null,
   pinned: Boolean(r.pinned),
   lastInboundAt: r.last_inbound_at ?? null,
+  ownerUserIds: Array.isArray(r.owner_user_ids) ? r.owner_user_ids.map(Number) : [],
 });
 const templateRow = (r: any): Template => ({
   id: Number(r.id),
@@ -428,9 +447,38 @@ export class Store {
   }
 
   /** Число чатов с красным счётчиком — для значка в левом меню. */
-  async unansweredChats(accountId: number): Promise<number> {
-    const r = await this.db.query('SELECT count(*)::int AS n FROM chats WHERE account_id = $1 AND unanswered > 0', [accountId]);
+  async unansweredChats(accountId: number, viewer?: Viewer): Promise<number> {
+    const params: unknown[] = [accountId];
+    const vis = visibleClause(viewer, params, 'chats');
+    const r = await this.db.query(`SELECT count(*)::int AS n FROM chats WHERE account_id = $1 AND unanswered > 0${vis ? ` AND ${vis}` : ''}`, params);
     return Number(r.rows[0]?.n ?? 0);
+  }
+
+  /** Виден ли чат сотруднику в разделе (для событий SSE). */
+  async chatVisibleTo(accountId: number, chatId: number, viewer: Viewer): Promise<boolean> {
+    const params: unknown[] = [accountId, chatId];
+    const vis = visibleClause(viewer, params, 'chats');
+    const r = await this.db.query(`SELECT 1 FROM chats WHERE account_id = $1 AND id = $2${vis ? ` AND ${vis}` : ''}`, params);
+    return (r.rowCount ?? 0) > 0;
+  }
+
+  /** Чаты для сверки владельцев с amoCRM: давно не сверенные первыми; только привязанные к API чатов. */
+  async chatsForOwnerSync(limit: number, olderThanMs: number): Promise<Chat[]> {
+    const r = await this.db.query(
+      `SELECT * FROM chats WHERE amojo_chat_id IS NOT NULL AND NOT is_group
+         AND (owners_synced_at IS NULL OR owners_synced_at < now() - ($2::bigint * interval '1 millisecond'))
+       ORDER BY owners_synced_at NULLS FIRST, last_message_at DESC LIMIT $1`,
+      [limit, olderThanMs],
+    );
+    return r.rows.map(chatRow);
+  }
+
+  async setChatOwners(chatId: number, contactId: number | null, ownerUserIds: readonly number[]): Promise<void> {
+    await this.db.query('UPDATE chats SET amo_contact_id = $2, owner_user_ids = $3::bigint[], owners_synced_at = now() WHERE id = $1', [
+      chatId,
+      contactId,
+      [...new Set(ownerUserIds)].filter((n) => Number.isInteger(n) && n > 0),
+    ]);
   }
 
   /**
@@ -440,10 +488,12 @@ export class Store {
    */
   async inboxChats(
     accountId: number,
-    o: { filter: 'all' | 'unanswered' | 'mine'; channelId?: number | null; q?: string; beforeChatId?: number | null; limit: number; userId: number; userRef?: string | null },
+    o: { filter: 'all' | 'unanswered' | 'mine'; channelId?: number | null; q?: string; beforeChatId?: number | null; limit: number; userId: number; userRef?: string | null; viewer?: Viewer },
   ): Promise<Chat[]> {
     const params: unknown[] = [accountId];
     const where: string[] = ['c.account_id = $1'];
+    const vis = visibleClause(o.viewer, params, 'c');
+    if (vis) where.push(vis);
     if (o.filter === 'unanswered') where.push('c.unanswered > 0');
     if (o.filter === 'mine') {
       params.push(o.userId, o.userRef ?? '');

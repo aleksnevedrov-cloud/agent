@@ -40,11 +40,11 @@ export async function inboxRoutes(app: FastifyInstance, deps: ChatRouteDeps): Pr
         const before = Number(req.query.before ?? 0) || null;
         const limit = Math.min(Math.max(Number(req.query.limit ?? INBOX_PAGE) || INBOX_PAGE, 1), INBOX_PAGE);
         if (q && q.trim().length < 2) return reply.code(400).send({ error: 'Введите хотя бы 2 символа' });
-        const chats = await store.inboxChats(p.accountId, { filter, channelId, q, beforeChatId: before, limit: limit + 1, userId: p.userId, userRef: filter === 'mine' ? await userRef(p.accountId, p.userId) : null });
+        const chats = await store.inboxChats(p.accountId, { filter, channelId, q, beforeChatId: before, limit: limit + 1, userId: p.userId, viewer: { userId: p.userId, isAdmin: p.isAdmin }, userRef: filter === 'mine' ? await userRef(p.accountId, p.userId) : null });
         const page = chats.slice(0, limit);
         const channels = await store.listChannels(p.accountId);
         const summaries = await store.chatSummaries(page.map((c) => c.id));
-        // Раздел открыт для всех сотрудников: доступ к показанным чатам на час (сообщения, отправка, SSE).
+        // Менеджер видит в разделе свои чаты (и ещё не распределённые): доступ к показанным на час (сообщения, отправка, SSE).
         if (!p.isAdmin && page.length) {
           const pipe = redis.pipeline();
           for (const c of page) pipe.set(aclKey(p.accountId, p.userId, c.id), '1', 'EX', 3600);
@@ -54,13 +54,13 @@ export async function inboxRoutes(app: FastifyInstance, deps: ChatRouteDeps): Pr
           me: { userId: p.userId, isAdmin: p.isAdmin },
           chats: page.map((c) => chatView(c, channels.find((x) => x.id === c.channelId), summaries.get(c.id))),
           hasMore: chats.length > limit,
-          unansweredChats: await store.unansweredChats(p.accountId),
+          unansweredChats: await store.unansweredChats(p.accountId, { userId: p.userId, isAdmin: p.isAdmin }),
         };
       });
 
       w.get('/counters', { config: { rateLimit: { max: 240, timeWindow: '1 minute' } } }, async (req) => {
         const p = who(req);
-        return { unansweredChats: await store.unansweredChats(p.accountId) };
+        return { unansweredChats: await store.unansweredChats(p.accountId, { userId: p.userId, isAdmin: p.isAdmin }) };
       });
 
       w.get('/channels', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } }, async (req) => {
@@ -74,7 +74,7 @@ export async function inboxRoutes(app: FastifyInstance, deps: ChatRouteDeps): Pr
         if (!Number.isInteger(id) || id <= 0) return reply.code(400).send({ error: 'Некорректный id' });
         const r = await deps.bridge.noReply(p.accountId, id, p.userId);
         if (!r) return reply.code(404).send({ error: 'Чат не найден' });
-        return { ok: true, answered: r.answered, unansweredChats: await store.unansweredChats(p.accountId) };
+        return { ok: true, answered: r.answered, unansweredChats: await store.unansweredChats(p.accountId, { userId: p.userId, isAdmin: p.isAdmin }) };
       });
 
       w.post<{ Params: { id: string } }>('/chats/:id/pin', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } }, async (req, reply) => {
