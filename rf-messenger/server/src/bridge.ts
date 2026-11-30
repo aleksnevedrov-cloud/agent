@@ -806,6 +806,7 @@ export class Bridge {
     }
     const kind = (KINDS.has(m.type as AmojoMessageKind) ? m.type : 'text') as AmojoMessageKind;
     const media = kind !== 'text' && m.media ? { url: m.media, name: m.file_name || 'file', size: m.file_size } : null;
+    const author = await this.amoSender(accountId, sender);
     const msg = await this.d.store.insertFromAmo({
       chat,
       kind: media ? kind : 'text',
@@ -813,7 +814,8 @@ export class Bridge {
       media,
       amojoMsgid: m.id,
       replyToAmojoMsgid: m.reply_to?.message.id ?? null,
-      senderName: sender?.name ?? null,
+      senderName: author.name,
+      senderUserId: author.userId,
     });
     if (!msg) return 'duplicate';
     const channel = await this.d.store.channelById(chat.channelId);
@@ -825,6 +827,23 @@ export class Bridge {
     // Ответ из чата amoCRM (менеджер или Salesbot) закрывает неотвеченные.
     await this.noteCounters(chat, { by: 'reply', messageId: msg.id });
     return 'queued';
+  }
+
+  /**
+   * Кто ответил из чата amoCRM. amojo присылает id сотрудника в API чатов и имя профиля чатов — у нас это почта
+   * аккаунта, а не имя менеджера. Имя и id сотрудника берём из списка пользователей amoCRM (не дольше 1,5 с).
+   * Не нашли — имя из вебхука, если это не почта; иначе без имени (окно покажет «Менеджер»).
+   */
+  private async amoSender(accountId: number, sender: { id: string; name?: string } | undefined): Promise<{ name: string | null; userId: number | null }> {
+    if (!sender) return { name: null, userId: null };
+    if (this.d.rest) {
+      const rest = this.d.rest;
+      // Имя — не повод ронять ответ клиенту: любая ошибка поиска сотрудника (включая синхронную) — без имени.
+      const u = await withTimeout(Promise.resolve().then(() => rest.userByAmojoId(accountId, sender.id)), 1500, 'сотрудник amoCRM').catch(() => null);
+      if (u) return { name: u.name, userId: u.id };
+    }
+    const name = sender.name?.trim() || null;
+    return { name: name && !name.includes('@') ? name : null, userId: null };
   }
 
   private async reportStatus(chat: Chat, msg: Message, status: 1 | -1, error?: string): Promise<void> {

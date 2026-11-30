@@ -52,6 +52,12 @@ export interface MessageView {
 }
 
 /** Сообщения → вид для окна: с файлами (подписанные ссылки) и цитатами. */
+/** Подпись автора исходящего. Старые ответы из чата amoCRM записаны с почтой аккаунта вместо имени — их не показываем. */
+export function shownSender(m: Pick<Message, 'senderName' | 'senderUserId'>): string | null {
+  if (!m.senderName) return null;
+  return m.senderUserId === null && m.senderName.includes('@') ? null : m.senderName;
+}
+
 export async function messageViews(deps: Pick<ApiDeps, 'store' | 'files'>, chatId: number, list: Message[]): Promise<MessageView[]> {
   const quotedIds = [...new Set(list.map((m) => m.replyToMessageId).filter((x): x is number => x !== null && !list.some((m) => m.id === x)))];
   const quoted = new Map<number, Message>();
@@ -69,11 +75,11 @@ export async function messageViews(deps: Pick<ApiDeps, 'store' | 'files'>, chatI
       at: m.createdAt.toISOString(),
       status: m.status,
       error: m.error,
-      senderName: m.senderName,
+      senderName: shownSender(m),
       author: m.author,
       fromHistory: m.fromHistory,
       file: file ? { id: file.id, name: file.name, mime: file.mime, size: file.size, url: deps.files.signedUrl(file) } : null,
-      replyTo: q ? { id: q.id, text: q.text, kind: q.kind, direction: q.direction, senderName: q.senderName } : null,
+      replyTo: q ? { id: q.id, text: q.text, kind: q.kind, direction: q.direction, senderName: shownSender(q) } : null,
     });
   }
   return out;

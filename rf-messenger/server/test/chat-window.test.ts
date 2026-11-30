@@ -5,6 +5,7 @@ import { SignJWT } from 'jose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { AmoRest } from '../src/amo/rest.ts';
 import { buildApp } from '../src/api/app.ts';
+import { shownSender } from '../src/api/chat.ts';
 import { Bridge, StartChatError, kindOfMime } from '../src/bridge.ts';
 import type { HistoryCursor, InboundEvent } from '../src/connectors/types.ts';
 import type { ChatEvent } from '../src/events.ts';
@@ -401,5 +402,14 @@ describe('шаблоны сообщений', () => {
   it('контекст переменных: клиент, менеджер, сделка, бюджет, поля', async () => {
     const r = await app.inject({ method: 'GET', url: `/chat/v1/templates/context?leadId=${LEAD}`, headers: await manager() });
     expect(r.json()).toEqual({ client: 'Иван Петров', manager: 'Мария Менеджер', leadId: LEAD, leadName: 'Дверь входная', budget: 25000, fields: { 'Дата доставки': '15.11.2026' } });
+  });
+});
+
+describe('подпись автора исходящего в окне', () => {
+  it('имя сотрудника показывается; старая почта аккаунта из чата amoCRM (без id сотрудника) — нет', () => {
+    expect(shownSender({ senderName: 'Александр', senderUserId: 3571882 })).toBe('Александр');
+    expect(shownSender({ senderName: 'Данила', senderUserId: null })).toBe('Данила');
+    expect(shownSender({ senderName: 'info@rf-dveri.ru', senderUserId: null })).toBeNull();
+    expect(shownSender({ senderName: null, senderUserId: null })).toBeNull();
   });
 });

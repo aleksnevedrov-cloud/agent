@@ -120,6 +120,33 @@ describe('канал → amoCRM', () => {
     expect(t.queue.jobs.length).toBe(n + 1); // только to-channel для нового сообщения
   });
 
+  it('ответ из чата amoCRM подписан именем сотрудника: id в API чатов → пользователь amoCRM; почта профиля чатов не показывается', async () => {
+    await t.bridge.onInbound(t.channel, t.connector, event());
+    await t.bridge.deliverToAmo(t.queue.jobs[0]!.data.messageId);
+    const conv = (t.calls.at(-1)!.body.payload as { conversation_id: string }).conversation_id;
+    const withRest = (rest: unknown) => new (t.bridge.constructor as any)({ ...t.bridgeDeps, rest });
+    const known = withRest({ userByAmojoId: async (_a: number, id: string) => (id === 'manager' ? { id: 3571882, name: 'Александр' } : null) });
+    await known.onAmoHook(31337, hook(conv, { id: 'amo-name-1' }));
+    let msg = (await t.store.messagesPage((await t.store.chatByConversation(31337, conv))!.id, null, 50)).messages.find((m: any) => m.amojoMsgid === 'amo-name-1');
+    expect(msg?.senderName).toBe('Александр');
+    expect(msg?.senderUserId).toBe(3571882);
+
+    // Сотрудник не найден, в вебхуке — почта аккаунта: без имени (окно покажет «Менеджер»), не почта.
+    const unknown = withRest({ userByAmojoId: async () => null });
+    const emailHook = hook(conv, { id: 'amo-name-2' });
+    (emailHook.message as any).sender = { id: 'x', name: 'info@rf-dveri.ru' };
+    await unknown.onAmoHook(31337, emailHook);
+    msg = (await t.store.messagesPage((await t.store.chatByConversation(31337, conv))!.id, null, 50)).messages.find((m: any) => m.amojoMsgid === 'amo-name-2');
+    expect(msg?.senderName).toBeNull();
+    expect(msg?.senderUserId).toBeNull();
+
+    // amo не ответил вовремя — имя из вебхука, если это не почта.
+    const slow = withRest({ userByAmojoId: async () => { throw new Error('HTTP 500'); } });
+    await slow.onAmoHook(31337, hook(conv, { id: 'amo-name-3' }));
+    msg = (await t.store.messagesPage((await t.store.chatByConversation(31337, conv))!.id, null, 50)).messages.find((m: any) => m.amojoMsgid === 'amo-name-3');
+    expect(msg?.senderName).toBe('Менеджер');
+  });
+
   it('без подключения к amo задача падает и будет повторена', async () => {
     const u = await setupBridge({ connected: false });
     try {

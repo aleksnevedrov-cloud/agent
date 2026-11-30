@@ -666,13 +666,14 @@ export class Store {
     amojoMsgid: string;
     replyToAmojoMsgid: string | null;
     senderName?: string | null;
+    senderUserId?: number | null;
   }): Promise<Message | null> {
     const r = await this.db.query(
-      `INSERT INTO messages (account_id, chat_id, direction, source, kind, text, media, amojo_msgid, status, reply_to_message_id, sender_name)
+      `INSERT INTO messages (account_id, chat_id, direction, source, kind, text, media, amojo_msgid, status, reply_to_message_id, sender_name, sender_user_id)
        VALUES ($1, $2, 'out', 'amo', $3, $4, $5, $6, 'queued',
-         (SELECT id FROM messages WHERE account_id = $1 AND chat_id = $2 AND amojo_msgid = $7), $8)
+         (SELECT id FROM messages WHERE account_id = $1 AND chat_id = $2 AND amojo_msgid = $7), $8, $9)
        ON CONFLICT (account_id, amojo_msgid) WHERE amojo_msgid IS NOT NULL DO NOTHING RETURNING *`,
-      [m.chat.accountId, m.chat.id, m.kind, m.text, m.media ? JSON.stringify(m.media) : null, m.amojoMsgid, m.replyToAmojoMsgid, m.senderName ?? null],
+      [m.chat.accountId, m.chat.id, m.kind, m.text, m.media ? JSON.stringify(m.media) : null, m.amojoMsgid, m.replyToAmojoMsgid, m.senderName ?? null, m.senderUserId ?? null],
     );
     return r.rows[0] ? messageRow(r.rows[0]) : null;
   }

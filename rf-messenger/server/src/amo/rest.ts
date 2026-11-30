@@ -95,9 +95,14 @@ export function amoHost(raw: string, allowed: readonly string[]): string | null 
  * Токены хранятся в БД зашифрованными; обновление — под блокировкой строки,
  * чтобы процессы api и connectors не обменяли один refresh_token дважды.
  */
+const USERS_TTL_MS = 10 * 60_000;
+const USERS_RETRY_MS = 60_000;
+type UsersCache = { at: number; byId: Map<number, { id: number; name: string }>; byAmojo: Map<string, { id: number; name: string }> };
+
 export class AmoRest {
   private readonly f: typeof fetch;
   private readonly limiter: RateLimiter;
+  private readonly usersCache = new Map<number, UsersCache>();
 
   constructor(
     private readonly db: Db,
@@ -270,8 +275,46 @@ export class AmoRest {
 
   /** Имя сотрудника amoCRM (переменная {имя_менеджера}, подпись исходящих в окне). */
   async userName(accountId: number, userId: number): Promise<string> {
+    const cached = this.usersCache.get(accountId);
+    const known = cached && Date.now() - cached.at < USERS_TTL_MS ? cached.byId.get(userId) : undefined;
+    if (known) return known.name;
     const u = await this.request<{ name?: string }>(accountId, 'GET', `/api/v4/users/${userId}`);
     return u.name ?? `Сотрудник ${userId}`;
+  }
+
+  /**
+   * Сотрудник amoCRM по его id в API чатов (sender.id во вебхуке amojo). В вебхуке вместо имени сотрудника
+   * приходит имя профиля чатов (у нас — почта аккаунта), поэтому имя берём из списка пользователей.
+   * Список кэшируется на 10 минут; неизвестный id — не чаще раза в минуту перечитываем список.
+   */
+  async userByAmojoId(accountId: number, amojoId: string): Promise<{ id: number; name: string } | null> {
+    let cached = this.usersCache.get(accountId);
+    const age = cached ? Date.now() - cached.at : Infinity;
+    if (!cached || age >= USERS_TTL_MS || (!cached.byAmojo.has(amojoId) && age >= USERS_RETRY_MS)) {
+      cached = await this.loadUsers(accountId);
+    }
+    return cached.byAmojo.get(amojoId) ?? null;
+  }
+
+  private async loadUsers(accountId: number): Promise<UsersCache> {
+    const byId = new Map<number, { id: number; name: string }>();
+    const byAmojo = new Map<string, { id: number; name: string }>();
+    for (let page = 1; page <= 5; page++) {
+      const r = await this.request<{ _embedded?: { users?: { id: number; name?: string; amojo_id?: string }[] }; _links?: { next?: unknown } }>(
+        accountId,
+        'GET',
+        `/api/v4/users?with=amojo_id&limit=250&page=${page}`,
+      );
+      for (const u of r._embedded?.users ?? []) {
+        const user = { id: u.id, name: u.name?.trim() || `Сотрудник ${u.id}` };
+        byId.set(u.id, user);
+        if (u.amojo_id) byAmojo.set(u.amojo_id, user);
+      }
+      if (!r._links?.next) break;
+    }
+    const entry = { at: Date.now(), byId, byAmojo };
+    this.usersCache.set(accountId, entry);
+    return entry;
   }
 
   /**

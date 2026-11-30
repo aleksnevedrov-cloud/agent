@@ -21,6 +21,9 @@ const amoFetch = (async (input: string | URL | Request, init?: RequestInit) => {
     return json({ access_token: `access-${tokenN}`, refresh_token: `refresh-${tokenN}`, expires_in: tokenN === 1 ? 60 : 86400 });
   }
   if (url.endsWith('/api/v4/account')) return json({ id: 31337 });
+  if (url.includes('/api/v4/users?with=amojo_id')) {
+    return json({ _embedded: { users: [{ id: 7, name: 'Александр', amojo_id: 'amojo-user-7' }, { id: 8, name: '  ', amojo_id: 'amojo-user-8' }, { id: 9, name: 'Юля' }] } });
+  }
   if (url.includes('/api/v4/users/7')) return json({ id: 7, amojo_id: 'amojo-user-7' });
   if (url.includes('/api/v4/leads/100')) return json({ id: 100, _embedded: { contacts: [{ id: 2, is_main: false }, { id: 1, is_main: true }] } });
   if (url.includes('/api/v4/contacts/chats?')) return json(url.includes('linked') ? { _embedded: { chats: [{ contact_id: 1 }] } } : {});
@@ -97,5 +100,16 @@ describe('REST amoCRM (OAuth интеграции)', () => {
     await r.linkChat(31337, 'linked', 1);
     expect(calls.filter((c) => c.url.endsWith('/api/v4/contacts/chats') && c.init?.method === 'POST')).toHaveLength(1);
     await expect(r.linkChat(31337, 'linked', 2)).rejects.toThrow(/другому контакту/);
+  });
+
+  it('сотрудник по id в API чатов: имя из списка пользователей, список кэшируется, пустое имя — «Сотрудник N»', async () => {
+    const r = rest();
+    await r.exchangeCode('rfdveri.amocrm.ru', 'code', () => true);
+    expect(await r.userByAmojoId(31337, 'amojo-user-7')).toEqual({ id: 7, name: 'Александр' });
+    expect(await r.userByAmojoId(31337, 'amojo-user-8')).toEqual({ id: 8, name: 'Сотрудник 8' });
+    expect(await r.userByAmojoId(31337, 'nobody')).toBeNull();
+    expect(calls.filter((c) => c.url.includes('/api/v4/users?with=amojo_id'))).toHaveLength(1); // неизвестный id не перечитывает список чаще раза в минуту
+    expect(await r.userName(31337, 7)).toBe('Александр'); // из того же кэша, без запроса /users/7
+    expect(calls.some((c) => /\/api\/v4\/users\/7/.test(c.url))).toBe(false);
   });
 });
