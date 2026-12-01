@@ -463,12 +463,14 @@ export class Store {
     return (r.rowCount ?? 0) > 0;
   }
 
-  /** Чаты для сверки владельцев с amoCRM: давно не сверенные первыми; только привязанные к API чатов. */
+  /** Чаты для сверки владельцев с amoCRM: давно не сверенные первыми; те, что есть в amo (id чата API чатов или переданные туда сообщения). */
   async chatsForOwnerSync(limit: number, olderThanMs: number): Promise<Chat[]> {
     const r = await this.db.query(
-      `SELECT * FROM chats WHERE amojo_chat_id IS NOT NULL AND NOT is_group
-         AND (owners_synced_at IS NULL OR owners_synced_at < now() - ($2::bigint * interval '1 millisecond'))
-       ORDER BY owners_synced_at NULLS FIRST, last_message_at DESC LIMIT $1`,
+      `SELECT * FROM chats c WHERE NOT c.is_group
+         AND (c.amojo_chat_id IS NOT NULL
+              OR EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = c.id AND m.amojo_msgid IS NOT NULL))
+         AND (c.owners_synced_at IS NULL OR c.owners_synced_at < now() - ($2::bigint * interval '1 millisecond'))
+       ORDER BY c.owners_synced_at NULLS FIRST, c.last_message_at DESC LIMIT $1`,
       [limit, olderThanMs],
     );
     return r.rows.map(chatRow);

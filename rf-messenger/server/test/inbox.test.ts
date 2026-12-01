@@ -309,4 +309,23 @@ describe('видимость чатов в разделе: менеджер — 
     const still = await Promise.all(chats.map((c: any) => t.store.chatOfAccount(ACCOUNT, c.id)));
     expect(still.map((c) => c!.ownerUserIds.length).sort()).toEqual([0, 2]);
   });
+
+  it('чат, созданный входящим (сообщение передано в amo, id чата не сохранён), тоже сверяется: id берётся у amojo по conversation_id', async () => {
+    await inbound('1', 'a');
+    await bridge.deliverToAmo(t.queue.jobs.at(-1)!.data.messageId);
+    const c = row(await list(await admin()), '1');
+    await t.db.query('UPDATE chats SET amojo_chat_id = NULL WHERE id = $1', [c.id]);
+    const created: string[] = [];
+    const b = new Bridge({
+      ...t.bridgeDeps,
+      amojo: { ...(t.bridgeDeps as any).amojo, createChat: async (_s: string, conv: string) => (created.push(conv), { chatId: 'amojo-from-conv' }) },
+      rest: { ...(rest as any), chatOwners: async (_a: number, ids: string[]) => new Map(ids.map((id) => [id, { contactId: 5, userIds: [MANAGER] }])) } as AmoRest,
+    });
+    expect(await b.syncChatOwners()).toBe(1);
+    expect(created).toHaveLength(1);
+    const after = await t.store.chatOfAccount(ACCOUNT, c.id);
+    expect(after!.amojoChatId).toBe('amojo-from-conv');
+    expect(after!.ownerUserIds).toEqual([MANAGER]);
+    expect((await list(await manager())).chats.map((x: any) => x.title)).toEqual(['Клиент 1']);
+  });
 });

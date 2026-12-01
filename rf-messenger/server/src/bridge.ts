@@ -604,7 +604,20 @@ export class Bridge {
     let done = 0;
     for (const [accountId, list] of byAccount) {
       try {
-        const owners = await rest.chatOwners(accountId, list.map((c) => c.amojoChatId ?? ''));
+        // Чат, созданный входящим сообщением, в amo есть, но его id в API чатов мы не получили (amojo не возвращает его
+        // при отправке). Берём тем же conversation_id: для существующего разговора amojo отдаёт тот же чат.
+        const conn = list.some((c) => !c.amojoChatId) && this.d.amojo ? await this.d.store.getConnection(accountId) : null;
+        for (const c of list) {
+          if (c.amojoChatId || !conn || !this.d.amojo) continue;
+          try {
+            const { chatId } = await this.d.amojo.createChat(conn.scopeId, c.conversationId, this.clientUser(c));
+            await this.d.store.setAmojoChatId(c.id, chatId);
+            c.amojoChatId = chatId;
+          } catch (err) {
+            this.d.log.warn({ chatId: c.id, err: (err as Error).message }, 'id чата в API чатов не получен — владельцы не сверены');
+          }
+        }
+        const owners = await rest.chatOwners(accountId, list.flatMap((c) => (c.amojoChatId ? [c.amojoChatId] : [])));
         for (const c of list) {
           const o = owners.get(c.amojoChatId ?? '') ?? null;
           await this.d.store.setChatOwners(c.id, o?.contactId ?? null, o?.userIds ?? []);
