@@ -241,7 +241,7 @@ describe('раздел «Rf Messenger»', () => {
   };
   const titles = () => Array.from(document.querySelectorAll('.nav__menu > .nav__menu__item')).map((el) => el.querySelector('.nav__menu__item__title')?.textContent?.trim());
 
-  it('ТЗ 30.11: пункт — div как у системных, сразу после «Сделки» (data-entity=leads), без data-entity и своих стилей; счётчик в стиле amo, скрыт при 0; не дублируется', async () => {
+  it('ТЗ 30.11: пункт — div как у системных, сразу после «Сделки» (data-entity=leads), со своим data-entity и без своих стилей; счётчик в стиле amo, скрыт при 0; не дублируется', async () => {
     document.body.innerHTML = AMO_NAV;
     const calls: Calls = [];
     const self = fakeSelf(responses(calls), calls);
@@ -255,7 +255,9 @@ describe('раздел «Rf Messenger»', () => {
     const item = document.querySelector<HTMLElement>('.rfm-nav-item')!;
     expect(item.tagName).toBe('DIV');
     expect(item.className).toBe('nav__menu__item rfm-nav-item');
-    expect(item.hasAttribute('data-entity')).toBe(false);
+    // Регресс 01.12: роутер amo делает attr('data-entity').split('_') у каждого пункта — атрибут обязателен и непуст.
+    expect(item.getAttribute('data-entity')).toBe('rfm-messenger');
+    expect(['dashboard', 'leads', 'todo', 'settings', 'customers', 'catalogs', 'mail', 'stats']).not.toContain(item.getAttribute('data-entity'));
     const link = item.querySelector<HTMLAnchorElement>('a')!;
     expect(link.className).toBe('nav__menu__item__link rfm-nav-link');
     expect(link.getAttribute('href')).toBe('javascript:void(0)');

@@ -1003,12 +1003,14 @@ export const NAV_SELECTORS = ['ul.nav__menu', '.nav__menu', '#nav_menu ul', 'nav
 export const MENU_ICON =
   '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4.5h16a1.5 1.5 0 0 1 1.5 1.5v10a1.5 1.5 0 0 1-1.5 1.5H10l-4.5 3.5v-3.5H4A1.5 1.5 0 0 1 2.5 16V6A1.5 1.5 0 0 1 4 4.5z"/><path d="M9.5 15V8a.8.8 0 0 1 .8-.8h3.4a.8.8 0 0 1 .8.8v7"/><circle cx="13" cy="11.3" r=".55" fill="currentColor" stroke="none"/></svg>';
 const MENU_ITEM_SELECTED = 'nav__menu__item-selected';
+/** data-entity нашего пункта: обязателен для роутера amo, не совпадает ни с одним системным кодом. */
+export const MENU_ENTITY = 'rfm-messenger';
 
 /**
  * Пункт «Rf Messenger» в левом меню для частной интеграции (документация amoCRM: пункт через manifest доступен только
  * публичным интеграциям с техническим аккаунтом). Разметка — как у системных пунктов (div.nav__menu__item →
- * a.nav__menu__item__link → div.nav__menu__item__icon + div.nav__menu__item__title), без data-entity, чтобы роутер amo
- * его не трогал; клик ловится на фазе захвата и не доходит до обработчика меню amo. Встаёт сразу после «Сделки»
+ * a.nav__menu__item__link → div.nav__menu__item__icon + div.nav__menu__item__title) с собственным data-entity
+ * (роутер amo читает его у каждого пункта); клик ловится на фазе захвата и не доходит до обработчика меню amo. Встаёт сразу после «Сделки»
  * (div[data-entity="leads"]). Повторный вызов ничего не дублирует, а ушедший с места пункт возвращает после «Сделок».
  */
 export function injectMenuItem(doc: Document, onOpen: () => void): HTMLElement | null {
@@ -1023,6 +1025,9 @@ export function injectMenuItem(doc: Document, onOpen: () => void): HTMLElement |
   if (!item) {
     item = doc.createElement('div');
     item.className = 'nav__menu__item rfm-nav-item';
+    // Роутер amo при смене раздела читает data-entity у каждого пункта меню и зовёт split: без атрибута — TypeError
+    // и переход обрывается (регресс 01.12). Значение своё, не из системных кодов, чтобы amo не открывал по нему раздел.
+    item.setAttribute('data-entity', MENU_ENTITY);
     item.innerHTML = `<a class="nav__menu__item__link rfm-nav-link" href="javascript:void(0)" title="Rf Messenger"><div class="nav__menu__item__icon rfm-nav-icon">${MENU_ICON}<span class="nav__notifications__counter rfm-menu-badge" style="display:none"></span></div><div class="nav__menu__item__title">Rf Messenger</div></a>`;
     const icon = item.querySelector<HTMLElement>('.rfm-nav-icon');
     if (icon) icon.style.cssText = 'display:flex;align-items:center;justify-content:center';

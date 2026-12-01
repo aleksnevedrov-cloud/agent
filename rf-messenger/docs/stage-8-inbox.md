@@ -51,7 +51,7 @@
    рабочей области (`inboxOverlay`), закрывается крестиком или Esc. Пункт восстанавливается, если amo перерисовал меню.
    `left_menu` из `locations` убран (amo его игнорировал), добавлен `everywhere` — скрипт грузится на всех страницах.
    Доводка 30.11 (ТЗ после 007ea2d): разметка как у системных пунктов (`div.nav__menu__item` → `a.nav__menu__item__link`
-   → `div.nav__menu__item__icon` + `div.nav__menu__item__title`), без `data-entity`, `href="javascript:void(0)"`; клик
+   → `div.nav__menu__item__icon` + `div.nav__menu__item__title`), `data-entity="rfm-messenger"` (роутер amo читает его у каждого пункта; без атрибута переходы ломались — регресс 01.12), `href="javascript:void(0)"`; клик
    ловится на фазе захвата с `stopImmediatePropagation`, роутер amo не вмешивается, адрес не меняется; «Сделки» ищутся по
    `[data-entity="leads"]`, пункт ставится `leads.after(item)`; счётчик — `nav__notifications__counter`, скрыт при 0;
    выбранный раздел — класс `nav__menu__item-selected` (снимается при закрытии и переходе по истории); вместо таймера —
