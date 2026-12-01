@@ -325,7 +325,26 @@ describe('раздел «Rf Messenger»', () => {
     window.dispatchEvent(new PopStateEvent('popstate'));
     expect(document.getElementById('rfm-inbox-host')).toBeNull();
     expect(item.classList.contains('nav__menu__item-selected')).toBe(false);
+    // Регресс 01.12: клик по «Сделкам» в меню amo (без перезагрузки) — хоста нет, клики по странице не перехватываются.
+    item.querySelector<HTMLElement>('a')!.click();
+    await tick();
+    expect(document.getElementById('rfm-inbox-host')).not.toBeNull();
+    document.querySelector<HTMLElement>('[data-entity="leads"] .nav__menu__item__title')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(document.getElementById('rfm-inbox-host')).toBeNull();
+    expect(item.classList.contains('nav__menu__item-selected')).toBe(false);
+    // amo сменил адрес через pushState (popstate не приходит) — раздел закрывается в течение 300 мс.
+    item.querySelector<HTMLElement>('a')!.click();
+    await tick();
+    expect(document.getElementById('rfm-inbox-host')).not.toBeNull();
+    window.history.pushState({}, '', '/leads/pipeline/1873498/');
+    await new Promise((r) => setTimeout(r, 400));
+    expect(document.getElementById('rfm-inbox-host')).toBeNull();
+    // destroy виджета тоже убирает хост.
+    item.querySelector<HTMLElement>('a')!.click();
+    await tick();
+    expect(document.getElementById('rfm-inbox-host')).not.toBeNull();
     cb.destroy?.();
+    expect(document.getElementById('rfm-inbox-host')).toBeNull();
   });
 
   it('ТЗ 30.11: amo перерисовал меню — наблюдатель возвращает пункт после «Сделок» без таймера; пункт, ушедший в конец, переставляется', async () => {

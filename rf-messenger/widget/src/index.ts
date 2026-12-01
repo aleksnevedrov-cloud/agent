@@ -1172,14 +1172,26 @@ export function createCallbacks(self: AmoWidgetSelf, apiUrl: string = __API_URL_
   };
   // Пункт в левом меню — силами виджета: раздел открывается поверх рабочей области, закрывается крестиком или Esc.
   let overlayOpen = false;
+  let overlayHref = '';
+  let overlayWatch: number | null = null;
   const closeOverlay = () => {
     overlayOpen = false;
     stopInbox?.();
     stopInbox = null;
     document.getElementById(INBOX_CSS_HOST)?.remove();
     document.removeEventListener('keydown', onOverlayKey);
+    document.removeEventListener('click', onNavClick, true);
     window.removeEventListener('popstate', closeOverlay);
+    if (overlayWatch !== null) window.clearInterval(overlayWatch);
+    overlayWatch = null;
     setMenuSelected(document, false);
+  };
+  // Уход в другой раздел amo: клик по любому другому пункту меню или смена адреса без перезагрузки (amo ходит через
+  // pushState, popstate при этом не приходит) — раздел закрывается, иначе он перекрывал страницу (регресс 01.12).
+  const onNavClick = (e: MouseEvent) => {
+    const t = e.target as Element | null;
+    const item = t && typeof t.closest === 'function' ? t.closest('.nav__menu__item, .nav__menu a, #nav a') : null;
+    if (item && !item.closest('.rfm-nav-item')) closeOverlay();
   };
   const onOverlayKey = (e: KeyboardEvent) => {
     if (e.key === 'Escape' && overlayOpen && !document.querySelector('.rfm-cw-menu, .rfm-ib-menu, .rfm-cw-overlay:not(:empty)')) closeOverlay();
@@ -1195,6 +1207,11 @@ export function createCallbacks(self: AmoWidgetSelf, apiUrl: string = __API_URL_
     document.addEventListener('keydown', onOverlayKey);
     // Переход в другой раздел amo (адрес сменился) — раздел закрывается, подсветка снимается.
     window.addEventListener('popstate', closeOverlay);
+    document.addEventListener('click', onNavClick, true);
+    overlayHref = window.location.href;
+    overlayWatch = window.setInterval(() => {
+      if (overlayOpen && window.location.href !== overlayHref) closeOverlay();
+    }, 300);
     setMenuSelected(document, true);
   };
   const ensureMenuItem = () => {
@@ -1263,8 +1280,10 @@ export function createCallbacks(self: AmoWidgetSelf, apiUrl: string = __API_URL_
     destroy: safe(() => {
       closeCardChat?.();
       closeCardChat = null;
+      if (overlayOpen) closeOverlay();
       stopInbox?.();
       stopInbox = null;
+      document.getElementById(INBOX_CSS_HOST)?.remove();
     }),
   };
 }
