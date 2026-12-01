@@ -204,6 +204,18 @@ describe('раздел «Rf Messenger»', () => {
     const host = inboxHost(document, 'rfm');
     expect(host.style.position).toBe('fixed');
     expect(inboxHost(document, 'rfm')).toBe(host);
+    // Ширина по экрану: от правого края меню amo до края окна, без min-width.
+    expect(host.style.minWidth).toBe('');
+    expect(host.style.width).toBe('calc(100vw - 60px)');
+    expect(host.style.left).toBe('60px');
+    expect(Number(host.style.zIndex)).toBeGreaterThan(100);
+    host.remove();
+    // Меню amo шире 60 px — раздел начинается от его правого края.
+    document.body.innerHTML = '<div id="nav"></div>';
+    document.getElementById('nav')!.getBoundingClientRect = () => ({ left: 0, right: 80, width: 80, height: 900, top: 0, bottom: 900, x: 0, y: 0, toJSON: () => ({}) });
+    const wide = inboxHost(document, 'rfm');
+    expect(wide.style.left).toBe('80px');
+    expect(wide.style.width).toBe('calc(100vw - 80px)');
   });
 
   it('страница раздела узнаётся по area или по адресу', () => {

@@ -64,10 +64,10 @@ export function inboxHeaderTitle(channels: readonly InboxChannel[], channelId: n
 }
 
 export const INBOX_CSS = `
-.rfm-ib{display:flex;height:100%;min-height:480px;background:#fff;font:13px/1.45 'Open Sans','PT Sans',Arial,sans-serif;color:#2e3640}
+.rfm-ib{display:flex;height:100%;min-height:480px;max-width:100%;overflow:hidden;background:#fff;font:13px/1.45 'Open Sans','PT Sans',Arial,sans-serif;color:#2e3640}
 .rfm-ib *{box-sizing:border-box}
 .rfm-ib button{font:inherit;color:inherit;cursor:pointer}
-.rfm-ib-left{width:380px;flex:none;border-right:1px solid #e1e5e9;display:flex;flex-direction:column;min-width:0}
+.rfm-ib-left{width:380px;max-width:38%;flex:none;border-right:1px solid #e1e5e9;display:flex;flex-direction:column;min-width:0}
 .rfm-ib-right{flex:1;min-width:0;position:relative;background:#eef1f5}
 .rfm-ib-head{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid #e1e5e9}
 .rfm-ib-head b{flex:1;font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

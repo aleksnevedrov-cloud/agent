@@ -972,9 +972,29 @@ export function inboxHost(doc: Document, widgetCode: string): HTMLElement {
     host.style.cssText = 'height:calc(100vh - 60px);min-height:480px';
   } else {
     doc.body.appendChild(host);
-    host.style.cssText = 'position:fixed;left:60px;top:0;right:0;bottom:0;z-index:50;background:#fff;min-width:1220px';
+    // По ширине экрана: от правого края левого меню amo до края окна, без минимальной ширины (иначе чат уезжал за экран).
+    // Поверх боковых панелей amo (z-index их панелей ниже 900), но ниже модальных окон amo.
+    host.style.cssText = 'position:fixed;top:0;right:0;bottom:0;z-index:900;background:#fff;overflow:hidden';
+    const fit = () => {
+      const left = navWidth(doc);
+      host.style.left = `${left}px`;
+      host.style.width = `calc(100vw - ${left}px)`;
+    };
+    fit();
+    doc.defaultView?.addEventListener('resize', fit);
+    (host as HTMLElement & { __rfmFit?: () => void }).__rfmFit = fit;
   }
   return host;
+}
+
+/** Ширина левого меню amoCRM: правый край его блока, по умолчанию 60 px. */
+export function navWidth(doc: Document): number {
+  for (const sel of ['#nav', '.nav', 'ul.nav__menu', '.nav__menu']) {
+    const el = doc.querySelector<HTMLElement>(sel);
+    const r = el?.getBoundingClientRect();
+    if (r && r.width > 0 && r.width < 400) return Math.round(r.right);
+  }
+  return 60;
 }
 
 /** Селекторы левого меню amoCRM. */
