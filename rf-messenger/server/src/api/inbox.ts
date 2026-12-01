@@ -44,7 +44,7 @@ export async function inboxRoutes(app: FastifyInstance, deps: ChatRouteDeps): Pr
         const page = chats.slice(0, limit);
         const channels = await store.listChannels(p.accountId);
         const summaries = await store.chatSummaries(page.map((c) => c.id));
-        // Менеджер видит в разделе свои чаты (и ещё не распределённые): доступ к показанным на час (сообщения, отправка, SSE).
+        // Менеджер видит в разделе только свои чаты, администратор — все: доступ к показанным на час (сообщения, отправка, SSE).
         if (!p.isAdmin && page.length) {
           const pipe = redis.pipeline();
           for (const c of page) pipe.set(aclKey(p.accountId, p.userId, c.id), '1', 'EX', 3600);

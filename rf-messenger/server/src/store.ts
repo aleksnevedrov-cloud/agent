@@ -41,11 +41,11 @@ export interface Chat {
   closedAt: Date | null;
   pinned: boolean;
   lastInboundAt: Date | null;
-  /** Сотрудники amoCRM, которым виден чат в разделе: ответственный за контакт и за открытые сделки. Пусто — не сверено или контакта нет: видят все. */
+  /** Сотрудники amoCRM, которым виден чат в разделе: ответственный за контакт и за открытые сделки. Пусто — нераспределённый: видит только администратор. */
   ownerUserIds: number[];
 }
 
-/** Кто смотрит раздел: администратор видит все чаты, менеджер — свои и ещё не распределённые. */
+/** Кто смотрит раздел: администратор видит все чаты, менеджер — только свои. */
 export interface Viewer {
   userId: number;
   isAdmin: boolean;
@@ -125,13 +125,14 @@ const channelRow = (r: any): Channel => ({
   createdAt: r.created_at,
 });
 /**
- * Условие видимости чата в разделе: администратору — все; менеджеру — где он среди владельцев или владельцев ещё нет
- * (чат не сверен с amoCRM, у контакта нет ответственного, группа). Добавляет параметр в params.
+ * Условие видимости чата в разделе: администратору — все; менеджеру — только где он среди владельцев
+ * (ответственный за контакт или открытую сделку). Нераспределённые (без владельцев, группы, ещё не сверенные)
+ * видит только администратор и сам распределяет их (решение заказчика 01.12.2026). Добавляет параметр в params.
  */
 function visibleClause(viewer: Viewer | undefined, params: unknown[], alias: string): string {
   if (!viewer || viewer.isAdmin) return '';
   params.push(viewer.userId);
-  return `(${alias}.owner_user_ids = '{}' OR $${params.length}::bigint = ANY(${alias}.owner_user_ids))`;
+  return `$${params.length}::bigint = ANY(${alias}.owner_user_ids)`;
 }
 
 const chatRow = (r: any): Chat => ({

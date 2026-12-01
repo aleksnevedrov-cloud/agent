@@ -161,6 +161,7 @@ describe('раздел Rf Messenger: список, фильтры, поиск, �
     expect(row(await list(h), '2').pinned).toBe(true);
 
     // Менеджер 7 ответил в чат 3 → он «мой» для него, а для 9 — нет.
+    await t.db.query('UPDATE chats SET owner_user_ids = $1::bigint[]', [[MANAGER, OTHER]]); // оба ответственные (контакт и сделка)
     const c3 = row(await list(await manager()), '3'); // показ в списке выдаёт менеджеру доступ к чату
     expect((await app.inject({ method: 'POST', url: `/chat/v1/chats/${c3.id}/messages`, headers: await manager(), payload: { text: 'Я на связи' } })).statusCode).toBe(200);
     expect((await list(h, '?filter=unanswered')).chats.map((c: any) => c.title)).toEqual(['Клиент 2', 'Клиент 1']);
@@ -180,8 +181,9 @@ describe('раздел Rf Messenger: список, фильтры, поиск, �
     expect((await app.inject({ method: 'GET', url: '/inbox/v1/chats?q=x', headers: h })).statusCode).toBe(400);
   });
 
-  it('пагинация по 50 с курсором; все сотрудники видят все чаты и получают доступ к сообщениям; без токена 401', async () => {
+  it('пагинация по 50 с курсором; менеджер видит свои чаты и получает доступ к их сообщениям; без токена 401', async () => {
     for (let i = 1; i <= 55; i++) await inbound(String(i), 'a');
+    await t.db.query('UPDATE chats SET owner_user_ids = $1::bigint[]', [[OTHER]]);
     const h = await other();
     const p1 = await list(h);
     expect(p1.chats).toHaveLength(50);
@@ -197,9 +199,9 @@ describe('раздел Rf Messenger: список, фильтры, поиск, �
     expect((await app.inject({ method: 'GET', url: '/inbox/v1/counters', headers: { 'x-auth-token': await token({ account_id: 4242 }) } })).json().unansweredChats).toBe(0);
   });
 
-  it('SSE раздела: события по всем чатам аккаунта, счётчики приходят без перезагрузки', async () => {
+  it('SSE раздела у администратора: события по всем чатам аккаунта, счётчики приходят без перезагрузки', async () => {
     await inbound('1', 'a');
-    const session = (await app.inject({ method: 'POST', url: '/chat/v1/session', headers: await other() })).json();
+    const session = (await app.inject({ method: 'POST', url: '/chat/v1/session', headers: await admin() })).json();
     await app.listen({ port: 0, host: '127.0.0.1' });
     const addr = app.server.address() as { port: number };
     const ac = new AbortController();
@@ -235,29 +237,30 @@ describe('раздел Rf Messenger: список, фильтры, поиск, �
 });
 
 describe('видимость чатов в разделе: менеджер — свои, администратор — все (30.11.2026)', () => {
-  it('менеджер видит чаты, где он ответственный, и ещё не распределённые; чужие — нет ни в списке, ни в счётчике, ни по id; администратор — все', async () => {
+  it('менеджер видит только чаты, где он ответственный; чужие и нераспределённые — нет ни в списке, ни в счётчике, ни по id; администратор — все', async () => {
     await inbound('1', 'a'); // ответственный — MANAGER
     await inbound('2', 'a'); // ответственный — OTHER
-    await inbound('3', 'a'); // не сверен с amoCRM — виден всем
+    await inbound('3', 'a'); // нераспределённый — только администратор
     const all = await list(await admin());
     const id = (ext: string) => row(all, ext).id;
     await t.store.setChatOwners(id('1'), 101, [MANAGER]);
     await t.store.setChatOwners(id('2'), 102, [OTHER, 12345]);
 
     expect((await list(await admin())).chats.map((c: any) => c.title).sort()).toEqual(['Клиент 1', 'Клиент 2', 'Клиент 3']);
-    expect((await list(await manager())).chats.map((c: any) => c.title).sort()).toEqual(['Клиент 1', 'Клиент 3']);
-    expect((await list(await other())).chats.map((c: any) => c.title).sort()).toEqual(['Клиент 2', 'Клиент 3']);
+    expect((await list(await manager())).chats.map((c: any) => c.title)).toEqual(['Клиент 1']);
+    expect((await list(await other())).chats.map((c: any) => c.title)).toEqual(['Клиент 2']);
 
     const cnt = async (h: Record<string, string>) => (await app.inject({ method: 'GET', url: '/inbox/v1/counters', headers: h })).json().unansweredChats;
     expect(await cnt(await admin())).toBe(3);
-    expect(await cnt(await manager())).toBe(2);
+    expect(await cnt(await manager())).toBe(1);
 
     // Чужой чат по id — 404, свой — 200 (доступ выдаётся только к показанным в списке).
     const h = await manager();
     expect((await app.inject({ method: 'GET', url: `/chat/v1/chats/${id('2')}/messages`, headers: h })).statusCode).toBe(404);
     expect((await app.inject({ method: 'GET', url: `/chat/v1/chats/${id('1')}/messages`, headers: h })).statusCode).toBe(200);
     // Поиск тоже не показывает чужие.
-    expect((await list(h, '?q=Клиент')).chats.map((c: any) => c.title).sort()).toEqual(['Клиент 1', 'Клиент 3']);
+    expect((await list(h, '?q=Клиент')).chats.map((c: any) => c.title)).toEqual(['Клиент 1']);
+    expect((await app.inject({ method: 'GET', url: `/chat/v1/chats/${id('3')}/messages`, headers: h })).statusCode).toBe(404);
   });
 
   it('SSE раздела у менеджера: события только по видимым ему чатам', async () => {

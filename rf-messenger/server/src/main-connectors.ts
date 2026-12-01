@@ -240,7 +240,10 @@ requeue();
 const requeueTimer = setInterval(requeue, 5 * 60_000);
 // Кто видит чат в разделе «Rf Messenger»: сверка ответственных с amoCRM раз в 2 минуты.
 const syncOwners = () => void bridge.syncChatOwners().catch((err: Error) => log.error({ err: err.message }, 'сверка владельцев чатов'));
-syncOwners();
+// При запуске сверяем всё сразу (до 20 проходов по 200), чтобы менеджеры не ждали своих чатов по 2 минуты на проход.
+void (async () => {
+  for (let i = 0; i < 20; i++) if ((await bridge.syncChatOwners().catch(() => 0)) < 200) break;
+})();
 const ownersTimer = setInterval(syncOwners, 2 * 60_000);
 log.info({}, 'connectors запущен');
 
