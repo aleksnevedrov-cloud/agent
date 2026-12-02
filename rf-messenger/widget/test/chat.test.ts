@@ -285,6 +285,42 @@ describe('окно переписки', () => {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
   });
 
+  it('пустой диалог: у контакта два номера — выбор второго сохраняется и уходит в «Написать» (ошибка 02.12)', async () => {
+    document.body.innerHTML = '';
+    const calls: { url: string; method?: string; data?: string }[] = [];
+    const self = fakeSelf(
+      {
+        'GET /chat/v1/chats': { ...chatsView, chats: [], contacts: [{ id: 77, name: 'Иван Петров', phones: ['+7 963 999-77-02', '+7 968 912-60-11'] }], startChannels: [{ id: 3, kind: 'max_phone', kindText: 'MAX по номеру', title: 'MAX', connected: true }] },
+        'POST /chat/v1/session': { token: 'a'.repeat(48) },
+        'POST /widget/v1/chats/start': { ticket: 'job-6' },
+        'GET /widget/v1/chats/start/job-6': { status: 'error', error: 'Номер …6011 не найден в MAX по номеру' },
+      },
+      calls,
+    );
+    const chat = new ChatApi(new MessengerApi(self, 'https://chat.example.ru'), 'https://chat.example.ru');
+    await openChatWindow(chat, { ctx: { contactId: 77 } });
+    await tick();
+    const win = document.querySelector<HTMLElement>('.rfm-cw')!;
+    const sel = win.querySelector<HTMLSelectElement>('select[data-cw-draft="phone"]')!;
+    expect(sel.options).toHaveLength(2);
+    sel.value = '77|+7 968 912-60-11';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    // После перерисовки выбран второй номер, в шапке — он же.
+    expect(win.querySelector<HTMLSelectElement>('select[data-cw-draft="phone"]')!.value).toBe('77|+7 968 912-60-11');
+    expect(win.querySelector('[data-cw-title]')!.textContent).toContain('+7 968 912-60-11');
+    const ta = win.querySelector<HTMLTextAreaElement>('[data-cw-ta]')!;
+    ta.value = 'Здравствуйте!';
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    win.querySelector<HTMLElement>('[data-cw="send"]')!.click();
+    for (let i = 0; i < 8; i++) await tick();
+    const start = calls.find((c) => c.method === 'POST' && c.url.includes('/widget/v1/chats/start'))!;
+    expect(JSON.parse(start.data!)).toMatchObject({ channelId: 3, contactId: 77, phone: '+7 968 912-60-11' });
+    // Ошибка показана, выбранный номер остался.
+    expect(win.querySelector('[data-cw-warn]')!.textContent).toContain('не найден');
+    expect(win.querySelector<HTMLSelectElement>('select[data-cw-draft="phone"]')!.value).toBe('77|+7 968 912-60-11');
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  });
+
   it('положение: над правой колонкой карточки, иначе — правые 58 % экрана', () => {
     document.body.innerHTML = '<div class="card-holder__right"></div>';
     const col = document.querySelector<HTMLElement>('.card-holder__right')!;

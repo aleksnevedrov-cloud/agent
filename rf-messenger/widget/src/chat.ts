@@ -683,7 +683,8 @@ export async function openChatWindow(chat: ChatApi, o: OpenOptions): Promise<() 
     overlay.innerHTML = '';
     const ch = view.startChannels.find((c) => c.connected && (!channelId || c.id === channelId)) ?? view.startChannels.find((c) => c.connected) ?? null;
     draft.channelId = ch?.id;
-    if (channelId !== undefined || !draft.phone) {
+    // Номер по умолчанию — первый у контакта; выбранный менеджером номер при перерисовке не сбрасывается (ошибка 02.12).
+    if (!draft.phone) {
       const ph = view.contacts.find((c) => c.phones.length);
       draft.contactId = ph?.id ?? view.contacts[0]?.id;
       draft.phone = ph?.phones[0];
