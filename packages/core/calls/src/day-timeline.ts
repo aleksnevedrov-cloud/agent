@@ -8,7 +8,7 @@ import type { CallTranscript } from './stt.ts';
  * сообщения; звонки не обрезаются.
  */
 
-export type TimelineSource = 'call' | 'wazzup' | 'amo_chat' | 'agent' | 'note' | 'email';
+export type TimelineSource = 'call' | 'wazzup' | 'amo_chat' | 'agent' | 'note' | 'email' | 'day_summary';
 export type TimelineAuthor = 'client' | 'manager' | 'agent';
 
 export interface TimelineItem {
@@ -29,6 +29,9 @@ export interface TimelineItem {
   attachments?: string[];
   /** RFD-AI-AGENT-WA-FILES: файлы с извлечённым текстом (Wazzup — документы и картинки обеих сторон, письма — вложения). */
   files?: TimelineFile[];
+  /** RFD-AI-AGENT-REFUSAL-REUSE: сжатый итог дня вместо записей этого дня (source = day_summary). */
+  day?: string;
+  daySummaryId?: number;
 }
 
 export interface TimelineFile {
@@ -42,7 +45,7 @@ export interface TimelineFile {
 const MSK = 'Europe/Moscow';
 export const timeMsk = (d: Date): string => new Intl.DateTimeFormat('ru-RU', { timeZone: MSK, hour: '2-digit', minute: '2-digit', hour12: false }).format(d).replace(/^24/, '00');
 
-const SOURCE_LABEL: Record<TimelineSource, string> = { call: 'Звонок', wazzup: 'Мессенджер', amo_chat: 'Чат amoCRM', agent: 'AI-агент', note: 'Примечание менеджера', email: 'Письмо' };
+const SOURCE_LABEL: Record<TimelineSource, string> = { call: 'Звонок', wazzup: 'Мессенджер', amo_chat: 'Чат amoCRM', agent: 'AI-агент', note: 'Примечание менеджера', email: 'Письмо', day_summary: 'Итог дня' };
 const CHANNEL_LABEL: Record<string, string> = { whatsapp: 'WhatsApp', telegram: 'Telegram', max: 'MAX', avito: 'Avito', jivo: 'JivoSite', jivosite: 'JivoSite', instagram: 'Instagram', vk: 'VK', viber: 'Viber' };
 
 export const channelLabel = (ch: string | undefined, fallback: string): string => (ch ? (CHANNEL_LABEL[ch.toLowerCase()] ?? ch) : fallback);
@@ -122,6 +125,8 @@ export function formatItem(it: TimelineItem): string {
     }
     case 'note':
       return `${t} Примечание менеджера [${it.id}]: ${it.text}${files}`;
+    case 'day_summary':
+      return `${it.day ? it.day.split('-').reverse().join('.') : t} Итог дня (сжато, составлен ранее по полной ленте этого дня) [${it.id}]:\n${it.text}`;
     default: {
       const who = it.files?.length ? `${authorLabel(it.author)} — ${it.author === 'client' ? 'прислал' : 'отправил'} файл` : authorLabel(it.author);
       return `${t} ${channelLabel(it.channel, SOURCE_LABEL[it.source])} ${who} [${it.id}]${it.text ? `: ${it.text}` : ''}${files}`;
@@ -164,7 +169,9 @@ export function timelineText(items: TimelineItem[], limit = MAX_INPUT_CHARS): Ti
   }
   let dropped = 0;
   while (text.length > limit) {
-    const idx = current.findIndex((it) => it.source !== 'call');
+    // Сначала старые сообщения, потом сжатые итоги дней (они короткие и покрывают целый день), звонки не обрезаются.
+    let idx = current.findIndex((it) => it.source !== 'call' && it.source !== 'day_summary');
+    if (idx < 0) idx = current.findIndex((it) => it.source === 'day_summary');
     if (idx < 0) break;
     current.splice(idx, 1);
     dropped++;

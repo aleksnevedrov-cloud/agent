@@ -10,6 +10,7 @@ export * from './job.ts';
 export * from './kinds.ts';
 export * from './notes.ts';
 export * from './refusal-analyze.ts';
+export * from './refusal-reuse.ts';
 export * from './refusal.ts';
 export * from './repo.ts';
 export * from './stt.ts';

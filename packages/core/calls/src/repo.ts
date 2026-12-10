@@ -188,6 +188,15 @@ export class CallsRepo {
     return rowCount ?? 0;
   }
 
+  /**
+   * RFD-AI-AGENT-REFUSAL-REUSE, п. 4.6: сохранённая расшифровка не читается (повреждена) — звонок снова на расшифровку,
+   * если файл записи ещё есть. Возвращает true, если звонок переведён в downloaded.
+   */
+  async resetTranscript(id: number): Promise<boolean> {
+    const { rowCount } = await this.db.query(`UPDATE calls SET status = 'downloaded', stage = NULL, error = NULL, transcript = NULL, updated_at = now() WHERE id = $1 AND file_path IS NOT NULL`, [id]);
+    return (rowCount ?? 0) > 0;
+  }
+
   /** Расшифровка: готовая — статус transcribed; запущенная операция — статус остаётся downloaded. */
   async setTranscript(id: number, transcript: TranscriptField, status: 'transcribed' | 'downloaded'): Promise<void> {
     await this.db.query(`UPDATE calls SET transcript = $2::jsonb, status = $3, stage = NULL, error = NULL, updated_at = now() WHERE id = $1`, [id, JSON.stringify(transcript), status]);

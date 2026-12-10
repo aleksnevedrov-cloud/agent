@@ -13,7 +13,10 @@ import { buildCallsDeps } from './calls-deps.ts';
  * С --refusal (RFD-AI-AGENT-REFUSAL-ANALYSIS) — анализ сделки при отказе за всю её жизнь: без --post только вывод, с --post —
  * примечание в сделку и строки в задачу администратора (один раз на переход).
  *
- *   docker compose exec worker node apps/worker/dist/calls-demo.js --lead <id сделки> --refusal [--post]
+ *   docker compose exec worker node apps/worker/dist/calls-demo.js --lead <id сделки> --refusal [--post] [--full-timeline]
+ *
+ * --full-timeline (RFD-AI-AGENT-REFUSAL-REUSE): дни с готовым итогом дня передать полной лентой, как до правки, — для сравнения
+ * старого и нового анализа по одной сделке.
  */
 const args = parseArgs(process.argv.slice(2));
 const leadId = Number(args.lead);
@@ -29,7 +32,7 @@ try {
   if (!accountId) fail('подключённых аккаунтов нет');
   if (accounts.length > 1) console.log(`Аккаунтов несколько, берём ${accountId}; другой — --account <id>`);
   if (args.refusal === true) {
-    const r = await runRefusalDemo(deps, { accountId, leadId, post: args.post === true, out: (line) => console.log(line) });
+    const r = await runRefusalDemo(deps, { accountId, leadId, post: args.post === true, reuseDaySummaries: args['full-timeline'] !== true, out: (line) => console.log(line) });
     console.log(`\nИтого: записей ленты ${r.items} (в разбор ${r.used}), звонков ${r.calls}, без расшифровки ${r.notReady}${r.posted ? `, опубликовано: примечание ${r.posted.noteId}${r.posted.taskUpdated ? `, задача ${r.posted.taskId}` : ''}` : r.already ? ', уже было опубликовано' : ''}`);
     await close();
     process.exit(0);

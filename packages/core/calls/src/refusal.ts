@@ -10,6 +10,7 @@ import { downloadCall } from './job.ts';
 import { CALL_ERROR_KIND, REFUSAL_KIND } from './kinds.ts';
 import { amoRaw, fetchEntityCallNotes, leadContactIds, parseCallNote, type AmoCallNote, type AmoRaw, type CallEntity, type ParsedCallNote } from './notes.ts';
 import { analyzeRefusal, type RefusalAnalysis } from './refusal-analyze.ts';
+import { reuseDaySummaries } from './refusal-reuse.ts';
 import type { CallRow, RefusalRow } from './repo.ts';
 import type { CallStt, CallTranscript, SttProviderName } from './stt.ts';
 import { transcribeCalls } from './transcribe.ts';
@@ -100,7 +101,32 @@ export interface RefusalOptions {
   waitMs?: number;
   /** П. 2: если у свежего звонка из amo ещё нет записи — не анализировать (результат postponed), опрос отложит строку. */
   abortIfAwaitingRecord?: boolean;
+  /** RFD-AI-AGENT-REFUSAL-REUSE: дни с готовым итогом дня — сжатым итогом (по умолчанию да; false — полная лента, для сравнения). */
+  reuseDaySummaries?: boolean;
 }
+
+/** Стоимость анализа отказа (details.cost): модель, расшифровки за всю сделку и отдельно — что сделано в этом анализе. */
+export interface RefusalCost {
+  llmUsd: number;
+  llmRub: number;
+  llmInputTokens: number;
+  llmOutputTokens: number;
+  /** Расшифровки всех звонков сделки по тарифу (в том числе сделанные раньше, для итогов дня). */
+  sttRub: number;
+  sttUsd: number;
+  /** RFD-AI-AGENT-REFUSAL-REUSE, п. 4.5: расшифровок взято готовыми / сделано в этом анализе и их цена; дней передано итогом. */
+  sttReused: number;
+  sttNew: number;
+  sttNewRub: number;
+  sttNewUsd: number;
+  daysSummarized: number;
+  daySummaryIds: number[];
+}
+
+export const zeroRefusalCost = (): RefusalCost => ({ llmUsd: 0, llmRub: 0, llmInputTokens: 0, llmOutputTokens: 0, sttRub: 0, sttUsd: 0, sttReused: 0, sttNew: 0, sttNewRub: 0, sttNewUsd: 0, daysSummarized: 0, daySummaryIds: [] });
+
+/** Сохранённая расшифровка читается: есть текст и список реплик. */
+const transcriptUsable = (t: CallRow['transcript']): t is CallTranscript => Boolean(t && !('pending' in t) && typeof t.text === 'string' && t.text.trim() && Array.isArray(t.segments));
 
 export interface RefusalPollResult {
   accountId: number;
@@ -227,7 +253,7 @@ export interface RefusalAnalysisResult {
   noteText: string;
   warnings: string[];
   notReady: number;
-  cost: { llmUsd: number; llmRub: number; llmInputTokens: number; llmOutputTokens: number; sttRub: number; sttUsd: number };
+  cost: RefusalCost;
   provider: string | null;
   model: string | null;
   attempts: number;
@@ -296,7 +322,7 @@ export async function analyzeLeadRefusal(deps: CallsDeps, accountId: number, inp
   // П. 1 исправления: примечания-звонки сделки и контактов — из amo сейчас (таблица calls отстаёт на опрос до 10 минут).
   const sync = await syncLeadCalls(deps, accountId, amo, input.leadId, all.calls, until);
   const manager = managerRefusal(input.lead, all.refusal.fields);
-  const empty = { leadId: input.leadId, changedAt: input.changedAt, since, items: [] as TimelineItem[], used: [] as TimelineItem[], truncated: [] as string[], counts: { calls: 0, messages: 0, emails: 0, notes: 0, totalCallDuration: 0 }, warnings: [] as string[], notReady: 0, transcripts: new Map<number, CallTranscript>(), facts: sync.facts, manager, awaitingRecord: sync.awaitingRecord, analysis: null, noteText: '', cost: { llmUsd: 0, llmRub: 0, llmInputTokens: 0, llmOutputTokens: 0, sttRub: 0, sttUsd: 0 }, provider: null, model: null, attempts: 0, raw: null };
+  const empty = { leadId: input.leadId, changedAt: input.changedAt, since, items: [] as TimelineItem[], used: [] as TimelineItem[], truncated: [] as string[], counts: { calls: 0, messages: 0, emails: 0, notes: 0, totalCallDuration: 0 }, warnings: [] as string[], notReady: 0, transcripts: new Map<number, CallTranscript>(), facts: sync.facts, manager, awaitingRecord: sync.awaitingRecord, analysis: null, noteText: '', cost: zeroRefusalCost(), provider: null, model: null, attempts: 0, raw: null };
   if (o.abortIfAwaitingRecord && sync.awaitingRecord) return { ...empty, postponed: true };
 
   // Звонки сделки: по lead_id и по примечаниям amo (звонок контакта мог попасть в calls опросом раньше, чем появилась сделка, —
@@ -310,6 +336,13 @@ export async function analyzeLeadRefusal(deps: CallsDeps, accountId: number, inp
   let calls = await loadCalls();
   await deps.calls.setLeadId(calls.filter((c) => c.leadId !== input.leadId).map((c) => c.id), input.leadId);
   const ids = calls.map((c) => c.id);
+  // RFD-AI-AGENT-REFUSAL-REUSE, п. 4.1: готовые расшифровки (calls.transcript — тот же источник, что у итога дня) берутся как есть;
+  // расшифровываются только звонки без расшифровки. П. 4.6: расшифровка не читается — звонок заново на расшифровку (если файл есть).
+  const reusedIds = new Set<number>();
+  for (const c of calls) {
+    if (transcriptUsable(c.transcript)) reusedIds.add(c.id);
+    else if (c.status === 'transcribed' && (await deps.calls.resetTranscript(c.id))) await deps.journal.add({ accountId, leadId: input.leadId, kind: CALL_ERROR_KIND, summary: `Анализ при отказе: сохранённая расшифровка звонка ${c.id} не читается — расшифровываем заново`, details: { callId: c.id } }).catch(() => undefined);
+  }
   for (const c of calls) if (c.status === 'new' || (c.status === 'failed' && c.stage === 'download')) await downloadCall(deps, c, { sleep });
   const deadline = now().getTime() + (o.waitMs ?? all.calls.daySummaryTimeoutSec * 1000);
   const pending = (rows: CallRow[]) => rows.filter((r) => r.status === 'downloaded' || (r.status === 'failed' && r.stage === 'transcribe'));
@@ -320,20 +353,35 @@ export async function analyzeLeadRefusal(deps: CallsDeps, accountId: number, inp
     if (!calls.some((r) => r.status === 'downloaded') || now().getTime() >= deadline) break;
     await sleep(WAIT_POLL_MS);
   }
-  const ready = calls.filter((r) => r.transcript && !('pending' in r.transcript));
-  const notReady = calls.filter((r) => !r.transcript || 'pending' in r.transcript).length;
+  const ready = calls.filter((r) => transcriptUsable(r.transcript));
+  const notReady = calls.length - ready.length;
+  const fresh = ready.filter((r) => !reusedIds.has(r.id));
+  const sttOf = (rows: CallRow[], key: 'sttRub' | 'sttUsd') => rows.reduce((n, c) => n + Number((c.cost as Record<string, number> | null)?.[key] ?? 0), 0);
 
   const col = await collectLeadTimeline(deps, amo, client, { accountId, leadId: input.leadId, since, until, calls: ready, settings: all.calls });
-  const tl = timelineText(col.items);
-  const counts = countTimeline(tl.used);
+  // Счётчики для примечания — по полной ленте: сжатие дней итогами и сокращение длинной истории их не меняют.
+  const counts = countTimeline(col.items);
+  // П. 4.2: дни с готовым итогом дня — сжатым итогом; сбой чтения итогов — полная лента, как раньше (п. 4.6).
+  let modelItems = col.items;
+  let reuse = { daysSummarized: 0, summaryIds: [] as number[], replaced: 0 };
+  if (o.reuseDaySummaries !== false) {
+    try {
+      const r = reuseDaySummaries(col.items, await deps.days.list(accountId, { leadId: input.leadId, limit: 400 }));
+      modelItems = r.items;
+      reuse = r;
+    } catch (err) {
+      col.warnings.push(`итоги дня не прочитаны (лента полностью): ${errorText(err)}`);
+    }
+  }
+  const tl = timelineText(modelItems);
   // П. 4: чаты без текста (Jivo и подобные каналы — события amo есть, текста в данных агента нет) — фактом общения.
   const facts = [...sync.facts];
   const events = await chatEvents(amo, input.leadId, since, until).catch(() => []);
   const textual = col.items.filter((i) => i.source === 'amo_chat' || i.source === 'agent' || i.source === 'wazzup').length;
   if (events.length > textual) facts.push(`чат amoCRM — ${events.length - textual} сообщ., текст недоступен (Jivo и подобные каналы)`);
-  const sttCost = { sttRub: ready.reduce((n, c) => n + Number((c.cost as { sttRub?: number } | null)?.sttRub ?? 0), 0), sttUsd: ready.reduce((n, c) => n + Number((c.cost as { sttUsd?: number } | null)?.sttUsd ?? 0), 0) };
+  const sttCost = { sttRub: sttOf(ready, 'sttRub'), sttUsd: sttOf(ready, 'sttUsd'), sttReused: reusedIds.size, sttNew: fresh.length, sttNewRub: sttOf(fresh, 'sttRub'), sttNewUsd: sttOf(fresh, 'sttUsd'), daysSummarized: reuse.daysSummarized, daySummaryIds: reuse.summaryIds };
   const base = { ...empty, items: col.items, used: tl.used, truncated: tl.truncated, counts, warnings: col.warnings, notReady, facts, postponed: false };
-  if (!tl.used.length) return { ...base, analysis: null, noteText: formatRefusalNote(input.changedAt, null, counts, [], { facts, manager }), cost: { llmUsd: 0, llmRub: 0, llmInputTokens: 0, llmOutputTokens: 0, ...sttCost } };
+  if (!tl.used.length) return { ...base, analysis: null, noteText: formatRefusalNote(input.changedAt, null, counts, [], { facts, manager }), cost: { ...zeroRefusalCost(), ...sttCost } };
 
   const llm = await deps.llmFor(accountId);
   if (!llm) throw new Error('нет ключа модели (вкладка «Модель»)');
@@ -341,6 +389,7 @@ export async function analyzeLeadRefusal(deps: CallsDeps, accountId: number, inp
   const extra = [
     ...(manager ? [`Причина отказа по данным менеджера (поля сделки): причина «${manager.reason ?? '—'}», этап отказа «${manager.stage ?? '—'}», комментарий «${manager.comment ?? '—'}».`] : []),
     ...(facts.length ? [`Общение без текста (в ленте его нет): ${facts.join('; ')}.`] : []),
+    ...(reuse.daysSummarized ? [`Дней передано сжатым итогом дня (вместо ${reuse.replaced} записей): ${reuse.daysSummarized}.`] : []),
   ];
   const res = await analyzeRefusal(llm.llm, llm.route, { timeline: tl.text, counts, periodLabel, truncated: tl.truncated, pricing: llm.pricing, extra });
   for (const c of ready) {
@@ -389,7 +438,7 @@ export async function persistRefusal(deps: CallsDeps, accountId: number, s: Refu
       await deps.journal.add({ accountId, leadId: a.leadId, kind: CALL_ERROR_KIND, summary: `Анализ при отказе: задача администратора не обновлена — ${errorText(err)}`, details: { rowId, taskId } });
     }
   } else taskNote = 'правка задачи выключена';
-  await deps.refusals.setResult(rowId, { analysis: a.analysis, counts: { calls: a.counts.calls, messages: a.counts.messages, emails: a.counts.emails, notes: a.counts.notes }, itemIds: a.used.map((i) => i.id), facts: a.facts, noteId, noteText: a.noteText, taskId, taskUpdated, provider: a.provider, model: a.model, cost: a.cost });
+  await deps.refusals.setResult(rowId, { analysis: a.analysis, counts: { calls: a.counts.calls, messages: a.counts.messages, emails: a.counts.emails, notes: a.counts.notes }, itemIds: a.used.map((i) => i.id), facts: a.facts, noteId, noteText: a.noteText, taskId, taskUpdated, provider: a.provider, model: a.model, cost: { ...a.cost } });
   await deps.journal.add({
     accountId,
     leadId: a.leadId,
@@ -534,7 +583,7 @@ export async function runRefusalDemo(deps: CallsDeps, o: RefusalDemoOptions): Pr
   if (a.manager) out(managerLine(a.manager));
   out(`\n${a.noteText}`);
   const cost = { ...a.cost, llmUsd: Math.round(a.cost.llmUsd * 10_000) / 10_000, llmRub: Math.round(a.cost.llmRub * 100) / 100, sttRub: Math.round(a.cost.sttRub * 100) / 100 };
-  out(`\nСтоимость: расшифровка ${cost.sttRub} ₽${cost.sttUsd ? ` + $${cost.sttUsd}` : ''}, разбор моделью ${a.provider ?? '—'}:${a.model ?? '—'} $${cost.llmUsd} ≈ ${cost.llmRub} ₽ (вход ${a.cost.llmInputTokens} / выход ${a.cost.llmOutputTokens} токенов, попыток ${a.attempts})`);
+  out(`\nСтоимость: расшифровка ${cost.sttRub} ₽${cost.sttUsd ? ` + $${cost.sttUsd}` : ''} за все звонки сделки, из них в этом анализе: готовых ${cost.sttReused}, новых ${cost.sttNew} (${Math.round(cost.sttNewRub * 100) / 100} ₽${cost.sttNewUsd ? ` + $${cost.sttNewUsd}` : ''}); дней передано итогом ${cost.daysSummarized}; разбор моделью ${a.provider ?? '—'}:${a.model ?? '—'} $${cost.llmUsd} ≈ ${cost.llmRub} ₽ (вход ${a.cost.llmInputTokens} / выход ${a.cost.llmOutputTokens} токенов, попыток ${a.attempts})`);
   const base: RefusalDemoResult = { leadId: o.leadId, changedAt, items: a.items.length, used: a.used.length, calls: a.counts.calls, notReady: a.notReady, noteText: a.noteText, posted: null, already: false, cost };
   if (!o.post) {
     out('\nБез --post: в amoCRM и refusal_analyses ничего не записано.');

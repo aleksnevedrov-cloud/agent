@@ -2,7 +2,7 @@
 // сделки и строки в задачу администратора; повтор события — без дубля; повторный уход в «Отказ» после возврата — новый анализ;
 // другой этап / воронка — ничего; задачи нет — только примечание; сделка без общения — «общения в данных агента нет»;
 // показ calls-demo --refusal без --post ничего не пишет, с --post — примечание один раз.
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AmoApiClient } from '@core/amo';
@@ -103,9 +103,11 @@ function fakeLlm() {
 
 const MP3 = new Uint8Array([0x49, 0x44, 0x33, 0x04, 0, 0, 0, 0, 0, 0x0a, 0xff, 0xfb, 0x90, 0x64, 1, 2, 3]);
 /** SpeechKit в тестах: расшифровка готова при первом опросе. */
+let sttStarts = 0;
 class FakeSpeechKit implements CallStt {
   readonly name = 'speechkit' as const;
   async start(_b: Uint8Array, _m: string, o: { mode: SttMode }) {
+    sttStarts++;
     return { pending: { provider: 'speechkit' as const, mode: o.mode, operationId: 'op-1', startedAt: T0.toISOString(), polls: 0 } };
   }
   async poll(p: PendingTranscription): Promise<CallTranscript> {
@@ -119,6 +121,7 @@ describe('анализ сделки при переносе в «Отказ» (�
   let db: Db;
   let drop: () => Promise<void>;
   let deps: CallsDeps;
+  let filesRoot = '';
   const llm = fakeLlm();
   const poll = (now = NOW) => runRefusalPoll(deps, ACC, { now: () => now, sleep: async () => undefined, amo, client, stt: () => new FakeSpeechKit() });
   const lead = (id: number, createdAt: Date, status = 143) => {
@@ -130,7 +133,8 @@ describe('анализ сделки при переносе в «Отказ» (�
     await new AccountsRepo(db).upsertInstalled({ id: ACC, subdomain: 'acc', accountDomain: 'acc.amocrm.ru' });
     await new SettingsRepo(db).save(ACC, 1, widgetSettingsSchema.parse({ calls: { daySummaryTimeoutSec: 0, daySummaryTime: '20:30' }, refusal: { adminUserIds: [7], delayMin: 0 } }));
     const fetchRecords = (async (input: string | URL | Request) => (String(input).includes('/call-records/') ? new Response(MP3, { status: 200, headers: { 'content-type': 'audio/mpeg' } }) : new Response('нет', { status: 404 }))) as typeof fetch;
-    deps = depsOf(db, fetchRecords, mkdtempSync(join(tmpdir(), 'refusal-')), {
+    filesRoot = mkdtempSync(join(tmpdir(), 'refusal-'));
+    deps = depsOf(db, fetchRecords, filesRoot, {
       llmFor: async () => ({ llm: llm.llm, route: { primary: { provider: 'openai', model: 'gpt-5.5' }, fallback: null }, pricing: {}, usdRubRate: 90 }),
       sources: {
         wazzup: async (_a, leadId, _p, since, until) => (state.wz[leadId] ?? []).filter((m) => m.at >= since && m.at < until),
@@ -406,6 +410,110 @@ describe('анализ сделки при переносе в «Отказ» (�
     expect(llm.asked.at(-1)).toContain('[call:');
     expect((await deps.calls.get(ACC, id as number))?.leadId).toBe(1014);
     expect((await deps.calls.list(ACC, { leadId: 1014 })).map((c) => c.noteId)).toEqual([9105]);
+  });
+
+  // RFD-AI-AGENT-REFUSAL-REUSE (10.12.2026): готовые расшифровки и итоги дня переиспользуются, платим только за новое.
+  it('REUSE: день с готовым итогом дня уходит в модель сжатым итогом, день без итога — полной лентой; расшифровка готова → STT не вызывается; details.cost с учётом', async () => {
+    const DAY1 = at('2026-10-20T07:00:00Z');
+    lead(1050, DAY1);
+    state.wz[1050] = [
+      { id: 'b1', direction: 'in', author: 'client', text: 'Нужна входная дверь с терморазрывом', at: at('2026-10-20T08:10:00Z'), channel: 'whatsapp' },
+      { id: 'b2', direction: 'out', author: 'manager', text: 'Предлагаю Термо-3, 48 000 ₽ с установкой', at: at('2026-10-20T09:00:00Z'), channel: 'whatsapp' },
+      { id: 'b3', direction: 'in', author: 'client', text: 'Дорого, посмотрю у других', at: at('2026-10-21T10:00:00Z'), channel: 'whatsapp' },
+    ];
+    const [callId] = await deps.calls.insertNew(ACC, [{ noteId: 9050, entity: 'lead', entityId: 1050, direction: 'out', link: 'https://rfdveri.megapbx.ru/api/v2/call-records/record/2026-10-20/aaaaaaaa-0000-0000-0000-000000009050/x.mp3', recordKey: 'k9050', phone: '79099500381', durationSec: 185, callStatus: 4, calledAt: at('2026-10-20T11:00:00Z'), noteUpdatedAt: at('2026-10-20T11:00:00Z'), managerId: 5, leadId: 1050 }], 'async');
+    await deps.calls.setTranscript(callId as number, transcript, 'transcribed');
+    await deps.calls.addCost(callId as number, { sttRub: 1.87, sttUsd: 0 });
+    // Итог дня за 20.10 уже есть (как после calls-day-summary): покрывает b1, b2 и звонок.
+    const summaryId = await deps.days.insert({ accountId: ACC, leadId: 1050, contactId: null, day: '2026-10-20', business: true, summary: { summary: 'Клиент искал входную дверь с терморазрывом, предложен Термо-3 за 48 000 ₽.', agreements: ['Клиент подумает до среды'], nextStep: 'Менеджер напомнит в среду.', managerScore: 7, managerComment: 'Быстро предложил вариант, не уточнил бюджет.', counts: { calls: 1, messages: 2, emails: 0, notes: 0 }, totalCallDuration: 185, sourceIds: ['wz:b1', 'wz:b2', `call:${callId}`], speakers: [] }, callIds: [callId as number], itemIds: ['wz:b1', 'wz:b2', `call:${callId}`], counts: { calls: 1, messages: 2, emails: 0, notes: 0 }, callsCount: 1, totalDurationSec: 185, provider: 'openai', model: 'gpt-5.5', cost: null });
+    state.events.push({ id: 'e50', entity_id: 1050, created_at: unix(at('2026-10-23T17:00:00Z')), after: { id: 143, pipeline_id: PIPE } });
+    const starts = sttStarts;
+    const before = llm.asked.length;
+    // Предыдущие тесты увели отметку опроса дальше 17:00 — вернуть её перед этими событиями (старые события отсекаются по event_id).
+    await deps.calls.setSync(ACC, REFUSAL_SYNC_ENTITY, { lastUpdatedAt: at('2026-10-23T16:59:00Z'), lastError: null });
+    const r = await poll(at('2026-10-23T17:06:00Z'));
+    expect(r).toMatchObject({ analyzed: 1, errors: 0 });
+    expect(sttStarts).toBe(starts); // расшифровка взята готовой
+    const prompt = llm.asked.at(-1) ?? '';
+    expect(llm.asked.length).toBe(before + 1);
+    expect(prompt).toContain(`20.10.2026 Итог дня (сжато, составлен ранее по полной ленте этого дня) [day:${summaryId}]:`);
+    expect(prompt).toContain('Итог: Клиент искал входную дверь с терморазрывом');
+    expect(prompt).toContain('Договорённости: Клиент подумает до среды');
+    expect(prompt).not.toContain('[wz:b1]');
+    expect(prompt).not.toContain(`[call:${callId}]`);
+    expect(prompt).toContain('[wz:b3]: Дорого, посмотрю у других'); // день без итога — полной лентой
+    expect(prompt).toContain('Дней передано сжатым итогом дня (вместо 3 записей): 1.');
+    expect(prompt).toContain('Общение за 20.10.2026 — 23.10.2026: звонков 1 (3:05), сообщений 3, писем 0, примечаний менеджера 0'); // счётчики — по полной ленте
+    // Формат результата прежний: примечание с теми же строками, строка refusal_analyses.
+    expect(state.posts.at(-1)?.text.split('\n')[0]).toBe('Анализ сделки при отказе (23.10.2026): 1 звонок (3:05), 3 сообщения, 0 писем за весь период');
+    const row = (await deps.refusals.forLead(ACC, 1050))[0];
+    expect(row?.analysis?.refusalReason).toBe(ANALYSIS.refusalReason);
+    expect(row?.cost).toMatchObject({ sttReused: 1, sttNew: 0, sttNewRub: 0, daysSummarized: 1, daySummaryIds: [summaryId], sttRub: 1.87 });
+    const log = (await new JournalRepo(db).list(ACC, { kind: REFUSAL_KIND })).find((e) => e.leadId === 1050);
+    expect(log?.details.cost).toMatchObject({ sttReused: 1, sttNew: 0, daysSummarized: 1 });
+    // --full-timeline: тот же анализ полной лентой (для сравнения старого и нового, п. 4.4).
+    const demo = await runRefusalDemo(deps, { accountId: ACC, leadId: 1050, now: () => at('2026-10-23T17:20:00Z'), sleep: async () => undefined, amo, client, stt: () => new FakeSpeechKit(), reuseDaySummaries: false, out: () => undefined });
+    expect(demo.cost.daysSummarized).toBe(0);
+    expect(llm.asked.at(-1)).toContain('[wz:b1]');
+    expect(llm.asked.at(-1)).not.toContain('Итог дня (сжато');
+  });
+
+  it('REUSE: звонок без расшифровки расшифровывается и сохраняется в calls (один источник для обоих анализов); повторный анализ берёт её готовой', async () => {
+    lead(1051, at('2026-10-22T07:00:00Z'));
+    state.wz[1051] = [{ id: 'c1', direction: 'in', author: 'client', text: 'Сколько стоит замер?', at: at('2026-10-22T08:10:00Z'), channel: 'whatsapp' }];
+    const [callId] = await deps.calls.insertNew(ACC, [{ noteId: 9051, entity: 'lead', entityId: 1051, direction: 'in', link: 'https://rfdveri.megapbx.ru/api/v2/call-records/record/2026-10-22/aaaaaaaa-0000-0000-0000-000000009051/x.mp3', recordKey: 'k9051', phone: '79099500381', durationSec: 163, callStatus: 4, calledAt: at('2026-10-22T09:00:00Z'), noteUpdatedAt: at('2026-10-22T09:00:00Z'), managerId: 5, leadId: 1051 }], 'async');
+    state.events.push({ id: 'e51', entity_id: 1051, created_at: unix(at('2026-10-23T17:30:00Z')), after: { id: 143, pipeline_id: PIPE } });
+    const starts = sttStarts;
+    await poll(at('2026-10-23T17:36:00Z'));
+    expect(sttStarts).toBe(starts + 1);
+    const call = await deps.calls.get(ACC, callId as number);
+    expect(call?.status).toBe('transcribed');
+    expect((call?.transcript as CallTranscript).text).toContain('Дорого у вас, я подумаю.');
+    expect((await deps.refusals.forLead(ACC, 1051))[0]?.cost).toMatchObject({ sttReused: 0, sttNew: 1, daysSummarized: 0 });
+    // Вернули в работу и снова «Отказ»: расшифровка уже есть — STT не вызывается.
+    state.events.push({ id: 'e52', entity_id: 1051, created_at: unix(at('2026-10-23T18:00:00Z')), after: { id: 28643038, pipeline_id: PIPE }, before: { id: 143, pipeline_id: PIPE } });
+    state.events.push({ id: 'e53', entity_id: 1051, created_at: unix(at('2026-10-23T18:10:00Z')), after: { id: 143, pipeline_id: PIPE }, before: { id: 28643038, pipeline_id: PIPE } });
+    await poll(at('2026-10-23T18:16:00Z'));
+    expect(sttStarts).toBe(starts + 1);
+    expect((await deps.refusals.forLead(ACC, 1051)).at(-1)?.cost).toMatchObject({ sttReused: 1, sttNew: 0 });
+  });
+
+  it('REUSE: итог дня пустой → день полной лентой; итоги дня не читаются → полная лента и предупреждение, анализ не пропадает; повреждённая расшифровка → заново', async () => {
+    lead(1052, at('2026-10-21T07:00:00Z'));
+    state.wz[1052] = [{ id: 'd1', direction: 'in', author: 'client', text: 'Есть ли белые двери в наличии?', at: at('2026-10-21T08:10:00Z'), channel: 'whatsapp' }, { id: 'd2', direction: 'out', author: 'manager', text: 'Есть, Турин 1 за 14 900 ₽', at: at('2026-10-21T08:20:00Z'), channel: 'whatsapp' }];
+    await deps.days.insert({ accountId: ACC, leadId: 1052, contactId: null, day: '2026-10-21', business: false, summary: { summary: '', agreements: [], nextStep: '', managerScore: 5, managerComment: '', counts: { calls: 0, messages: 2, emails: 0, notes: 0 }, totalCallDuration: 0, sourceIds: [], speakers: [] }, callIds: [], itemIds: ['wz:d1', 'wz:d2'], counts: null, callsCount: 0, totalDurationSec: 0, provider: null, model: null, cost: null });
+    state.events.push({ id: 'e54', entity_id: 1052, created_at: unix(at('2026-10-23T18:30:00Z')), after: { id: 143, pipeline_id: PIPE } });
+    await poll(at('2026-10-23T18:36:00Z'));
+    expect(llm.asked.at(-1)).toContain('[wz:d1]');
+    expect(llm.asked.at(-1)).not.toContain('Итог дня (сжато');
+    expect((await deps.refusals.forLead(ACC, 1052))[0]?.cost).toMatchObject({ daysSummarized: 0 });
+
+    // Чтение итогов дня падает — лента полностью, предупреждение в журнале, примечание записано.
+    lead(1053, at('2026-10-21T07:00:00Z'));
+    state.wz[1053] = [{ id: 'f1', direction: 'in', author: 'client', text: 'Нужны двери в баню', at: at('2026-10-21T09:00:00Z'), channel: 'whatsapp' }];
+    const broken = Object.assign(Object.create(Object.getPrototypeOf(deps.days)) as typeof deps.days, deps.days, { list: async () => { throw new Error('база итогов недоступна'); } });
+    state.events.push({ id: 'e55', entity_id: 1053, created_at: unix(at('2026-10-23T18:45:00Z')), after: { id: 143, pipeline_id: PIPE } });
+    const posts = state.posts.length;
+    const r = await runRefusalPoll({ ...deps, days: broken }, ACC, { now: () => at('2026-10-23T18:51:00Z'), sleep: async () => undefined, amo, client, stt: () => new FakeSpeechKit() });
+    expect(r).toMatchObject({ analyzed: 1, errors: 0 });
+    expect(state.posts.length).toBe(posts + 1);
+    expect(llm.asked.at(-1)).toContain('[wz:f1]');
+    const log = (await new JournalRepo(db).list(ACC, { kind: REFUSAL_KIND })).find((e) => e.leadId === 1053);
+    expect(String((log?.details.warnings as string[]).join('; '))).toContain('итоги дня не прочитаны');
+
+    // Сохранённая расшифровка без текста и файл записи есть → звонок расшифровывается заново.
+    lead(1054, at('2026-10-22T07:00:00Z'));
+    const [callId] = await deps.calls.insertNew(ACC, [{ noteId: 9054, entity: 'lead', entityId: 1054, direction: 'in', link: 'https://rfdveri.megapbx.ru/api/v2/call-records/record/2026-10-22/aaaaaaaa-0000-0000-0000-000000009054/x.mp3', recordKey: 'k9054', phone: '79099500381', durationSec: 163, callStatus: 4, calledAt: at('2026-10-22T09:00:00Z'), noteUpdatedAt: at('2026-10-22T09:00:00Z'), managerId: 5, leadId: 1054 }], 'async');
+    mkdirSync(join(filesRoot, 'x'), { recursive: true });
+    writeFileSync(join(filesRoot, 'x/9054.mp3'), MP3);
+    await deps.calls.setDownloaded(callId as number, { filePath: 'x/9054.mp3', fileBytes: MP3.length, fileMime: 'audio/mpeg' });
+    await deps.calls.setTranscript(callId as number, { provider: 'speechkit', mode: 'async', model: 'general' } as unknown as CallTranscript, 'transcribed');
+    state.events.push({ id: 'e56', entity_id: 1054, created_at: unix(at('2026-10-23T19:00:00Z')), after: { id: 143, pipeline_id: PIPE } });
+    const starts = sttStarts;
+    await poll(at('2026-10-23T19:06:00Z'));
+    expect(sttStarts).toBe(starts + 1);
+    expect((await deps.calls.get(ACC, callId as number))?.status).toBe('transcribed');
+    expect((await deps.refusals.forLead(ACC, 1054))[0]?.cost).toMatchObject({ sttReused: 0, sttNew: 1 });
   });
 
   it('разбор событий amo и формат примечания без общения', async () => {
