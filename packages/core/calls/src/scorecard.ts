@@ -273,6 +273,8 @@ export function renderScorecardHtml(r: ScorecardRow, call?: Pick<CallRow, 'direc
   return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex, nofollow"><title>${esc(title)}</title><style>body{font-family:system-ui,-apple-system,Arial,sans-serif;max-width:860px;margin:24px auto;padding:0 16px;color:#1B1F23;line-height:1.45}h1{font-size:20px}.pct{display:inline-block;padding:4px 10px;border-radius:6px;color:#fff;background:${tone};font-weight:700}pre{white-space:pre-wrap;font:inherit;background:#F6F8FA;padding:16px;border-radius:8px}</style></head><body><h1>${esc(title)}</h1>${r.percent !== null ? `<p><span class="pct">${r.percent} %</span> ${esc(r.leadGradeLabel ?? '')}</p>` : ''}<pre>${esc(rest.join('\n').trim())}</pre></body></html>`;
 }
 
+const capital = (t: string): string => (t ? t.charAt(0).toUpperCase() + t.slice(1) : t);
+
 /** Короткое имя шага для строки «Что упустили»: до двоеточия, скобки или тире, с маленькой буквы. */
 export function shortStepTitle(title: string): string {
   const t = title.split(/[:(—–]/)[0]?.trim() ?? title;
@@ -281,21 +283,41 @@ export function shortStepTitle(title: string): string {
 
 const cut = (s: string, max: number): string => (s.length <= max ? s : `${s.slice(0, max - 1).trimEnd()}…`);
 
+/** Сжать обоснование оценки до одной короткой фразы (≤ max знаков), не обрывая слово; кавычки и переносы убираются. */
+export function shortReason(text: string, max = 120): string {
+  const t = text.replace(/\s+/g, ' ').replace(/^[«"'\s]+|[»"'\s]+$/g, '').trim();
+  if (t.length <= max) return t;
+  const head = t.slice(0, max - 1);
+  const sp = head.lastIndexOf(' ');
+  return `${(sp > max * 0.5 ? head.slice(0, sp) : head).replace(/[\s,;:—–-]+$/, '')}…`;
+}
+
+const STEP_ICON: Record<'2' | '1' | '0' | 'null', string> = { '2': '🟢', '1': '🟡', '0': '🔴', null: '⚪' };
+const pctIcon = (percent: number, s: Pick<ScorecardSettings, 'lowThresholdPct' | 'goodThresholdPct'>): string => (percent < s.lowThresholdPct ? '🔴' : percent >= s.goodThresholdPct ? '🟢' : '🟡');
+
 /**
- * RFD-AI-AGENT-CALL-SCORECARD-DAYNOTE: блок «Оценка по скрипту» в конце итога дня — по каждому деловому звонку дня, три строки:
- * заголовок с процентом и лидом (и пометкой по порогам), «Что упустили» одной строкой, ссылка на полный отчёт.
- * Не деловые, без оценки и короче минимума — не выводятся; нет ни одного — пустой список (блока нет).
+ * RFD-AI-AGENT-CALL-SCORECARD-DAYNOTE / -STEPS: блок «Оценка по скрипту» в конце итога дня — по каждому деловому звонку дня:
+ * заголовок с процентом (🔴 / 🟡 / 🟢 по порогам) и лидом, разбор по всем шагам скрипта в порядке настроек (🟢 2, 🟡 1, 🔴 0,
+ * ⚪ не оценивался) с короткой причиной до 120 знаков из сохранённого обоснования, «Что упустили», ссылка на полный отчёт.
+ * Между звонками пустая строка. Не деловые, без оценки и короче минимума — не выводятся; нет ни одного — пустой список.
+ * Новых вызовов модели нет: всё из call_scorecards.
  */
 export function formatScorecardBlock(rows: ScorecardRow[], calls: Pick<CallRow, 'id' | 'calledAt' | 'durationSec'>[], s: ScorecardSettings, link: (callId: number) => string | null): string[] {
   const byCall = new Map(calls.map((c) => [c.id, c]));
   const lines: string[] = [];
   for (const r of [...rows].sort((a, b) => a.calledAt.getTime() - b.calledAt.getTime() || a.callId - b.callId)) {
     if (!r.business || r.percent === null) continue;
+    if (lines.length) lines.push('');
     const call = byCall.get(r.callId);
     const at = r.calledAt.toLocaleTimeString('ru-RU', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit' });
-    const mark = r.percent < s.lowThresholdPct ? ' — ниже порога' : r.percent >= s.goodThresholdPct ? ' — хорошо' : '';
+    const mark = r.percent < s.lowThresholdPct ? ' ниже порога' : r.percent >= s.goodThresholdPct ? ' хорошо' : '';
     const grade = r.leadGrade === null ? '' : `, лид: ${r.leadGradeLabel ?? r.leadGrade} (${r.leadGrade}/${Math.max(1, s.leadGrades.length - 1)})`;
-    lines.push(`Оценка по скрипту — звонок ${at}${call ? ` (${mmss(call.durationSec)})` : ''}: ${r.score} из ${r.maxScore} = ${r.percent} %${mark}${grade}`);
+    lines.push(`Оценка по скрипту — звонок ${at}${call ? ` (${mmss(call.durationSec)})` : ''}: ${r.score} из ${r.maxScore} = ${r.percent} % ${pctIcon(r.percent, s)}${mark}${grade}`);
+    for (const st of [...r.steps].sort((a, b) => a.n - b.n)) {
+      const icon = STEP_ICON[String(st.score) as keyof typeof STEP_ICON] ?? '⚪';
+      const reason = st.score === null ? `не оценивался${st.reason ? `: ${shortReason(st.reason)}` : ''}` : shortReason(st.evidence) || (st.score === 2 ? 'выполнен' : st.score === 1 ? 'частично' : 'не выполнен');
+      lines.push(`${icon} ${st.n}. ${capital(shortStepTitle(st.title))} — ${reason}`);
+    }
     const zero = r.steps.filter((st) => st.score === 0).map((st) => shortStepTitle(st.title));
     const missed = zero.length ? cut(zero.join(', '), 200) : r.missed.trim() ? cut(r.missed.trim().replace(/\s+/g, ' '), 200) : 'нет';
     lines.push(`Что упустили: ${missed}`);
