@@ -13,6 +13,7 @@
   "dependencies": {
     "@retail/agent": "workspace:*",
     "@core/amo": "workspace:*",
+    "@core/calls": "workspace:*",
     "@retail/catalog": "workspace:*",
     "@core/db": "workspace:*",
     "@core/docs": "workspace:*",

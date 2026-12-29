@@ -12,6 +12,7 @@ import { evalFixtures, type EvalFixtures } from '@ai-door/evals/seed';
 import { AnthropicProvider, createProvider, type ProviderId } from '@core/llm';
 import { downloadAttachment } from '@core/media';
 import { AmoOAuth, TokenService } from '@core/amo';
+import { CallsRepo, ScorecardsRepo } from '@core/calls';
 import { CatalogImporter, CatalogRepo, fetchDoorComponents } from '@retail/catalog';
 import {
   AccountsRepo,
@@ -87,6 +88,9 @@ export interface Deps {
   wazzup: WazzupRepo;
   /** RFD-SITE-CHAT-AGENT: сессии и сообщения чата на сайте. */
   siteChat: SiteChatRepo;
+  /** RFD-AI-AGENT-CALL-SCORECARD: отчёт об оценке звонка по ссылке. */
+  calls: CallsRepo;
+  scorecards: ScorecardsRepo;
   /** Логгер для фоновых задач (ответ агента в чате сайта); в тестах не задан. */
   log?: { error(obj: object, msg: string): void; warn(obj: object, msg: string): void };
   /** Комплектующие конкретной двери из её карточки с TTL 24 ч (RFD-AI-AGENT-KOMPLEKTUYUWIE). */
@@ -207,6 +211,8 @@ export function createDeps(env: Env, overrides: DepsOverrides = {}): Deps {
     secrets,
     wazzup: new WazzupRepo(db),
     siteChat: new SiteChatRepo(db),
+    calls: new CallsRepo(db),
+    scorecards: new ScorecardsRepo(db),
     doorComponents: ((repo) => ({
       async forProduct(accountId: number, productId: string, url: string) {
         const cached = await repo.get(accountId, productId, 24);

@@ -1,6 +1,6 @@
 /* eslint-disable no-console -- консольная утилита: вывод для заказчика */
 import { loadEnv } from '@core/shared';
-import { runCallsDemo, runRefusalDemo } from '@core/calls';
+import { callReportUrl, formatScorecardText, runCallsDemo, runRefusalDemo, runScorecards } from '@core/calls';
 import { buildCallsDeps } from './calls-deps.ts';
 
 /**
@@ -14,6 +14,11 @@ import { buildCallsDeps } from './calls-deps.ts';
  * примечание в сделку и строки в задачу администратора (один раз на переход).
  *
  *   docker compose exec worker node apps/worker/dist/calls-demo.js --lead <id сделки> --refusal [--post] [--full-timeline]
+ *
+ * --scorecard (RFD-AI-AGENT-CALL-SCORECARD): оценить по скрипту ещё не оценённые расшифрованные звонки сделки и напечатать отчёты
+ * со ссылками (ничего в amoCRM не пишет; оценки сохраняются в call_scorecards, как и в плановом задании).
+ *
+ *   docker compose exec worker node apps/worker/dist/calls-demo.js --lead <id сделки> --scorecard
  *
  * --full-timeline (RFD-AI-AGENT-REFUSAL-REUSE): дни с готовым итогом дня передать полной лентой, как до правки, — для сравнения
  * старого и нового анализа по одной сделке.
@@ -31,6 +36,23 @@ try {
   const accountId = accounts[0];
   if (!accountId) fail('подключённых аккаунтов нет');
   if (accounts.length > 1) console.log(`Аккаунтов несколько, берём ${accountId}; другой — --account <id>`);
+  if (args.scorecard === true) {
+    const calls = await deps.calls.list(accountId, { leadId, limit: 100 });
+    if (!calls.length) fail(`у сделки ${leadId} нет звонков в таблице calls`);
+    const r = await runScorecards(deps, accountId, { ids: calls.map((c) => c.id), limit: 100, publicUrl: env.PUBLIC_URL, secret: env.AMO_CLIENT_SECRET });
+    console.log(`Оценено сейчас: ${r.scored} (не деловых ${r.nonBusiness}, ошибок ${r.errors}), стоимость ${Math.round(r.costRub * 100) / 100} ₽\n`);
+    for (const c of calls) {
+      const sc = await deps.scorecards.byCall(accountId, c.id);
+      if (!sc) {
+        console.log(`Звонок ${c.id}: оценки нет (${c.status}${c.durationSec < (await deps.settingsFor(accountId)).calls.minDurationSec ? ', короче минимума' : ''})\n`);
+        continue;
+      }
+      console.log(formatScorecardText(sc, c));
+      console.log(`Отчёт: ${callReportUrl(env.PUBLIC_URL, env.AMO_CLIENT_SECRET, accountId, c.id)}\n`);
+    }
+    await close();
+    process.exit(0);
+  }
   if (args.refusal === true) {
     const r = await runRefusalDemo(deps, { accountId, leadId, post: args.post === true, reuseDaySummaries: args['full-timeline'] !== true, out: (line) => console.log(line) });
     console.log(`\nИтого: записей ленты ${r.items} (в разбор ${r.used}), звонков ${r.calls}, без расшифровки ${r.notReady}${r.posted ? `, опубликовано: примечание ${r.posted.noteId}${r.posted.taskUpdated ? `, задача ${r.posted.taskId}` : ''}` : r.already ? ', уже было опубликовано' : ''}`);

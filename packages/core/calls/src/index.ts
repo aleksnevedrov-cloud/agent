@@ -13,6 +13,8 @@ export * from './refusal-analyze.ts';
 export * from './refusal-reuse.ts';
 export * from './refusal.ts';
 export * from './repo.ts';
+export * from './scorecard.ts';
+export * from './scorecard-repo.ts';
 export * from './stt.ts';
 export * from './transcribe.ts';
 export * from './unsorted-callback.ts';

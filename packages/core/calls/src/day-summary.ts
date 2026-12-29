@@ -82,7 +82,7 @@ export interface Group {
 const pluralRu = (n: number, one: string, few: string, many: string): string => (n % 10 === 1 && n % 100 !== 11 ? one : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? few : many);
 
 /** Текст примечания по формату ТЗ п. 4; звонки не того дня и сокращение ленты — в заголовке. */
-export function formatDayNote(day: string, s: DaySummary, opts: { calls?: Pick<CallRow, 'calledAt'>[]; truncated?: string[]; byContact?: boolean } = {}): string {
+export function formatDayNote(day: string, s: DaySummary, opts: { calls?: Pick<CallRow, 'calledAt'>[]; truncated?: string[]; byContact?: boolean; /** RFD-AI-AGENT-CALL-SCORECARD: проценты оценок звонков по скрипту (в порядке звонков). */ scores?: number[] } = {}): string {
   const other = [...new Set((opts.calls ?? []).map((c) => mskDay(c.calledAt)).filter((d) => d !== day))].sort();
   const agreements = s.agreements.map((x) => x.trim()).filter(Boolean);
   const c = s.counts;
@@ -98,6 +98,7 @@ export function formatDayNote(day: string, s: DaySummary, opts: { calls?: Pick<C
     `Договорённости: ${agreements.length ? (agreements.length === 1 ? agreements[0] : agreements.map((x) => `\n— ${x}`).join('')) : 'нет'}`,
     `Следующий шаг: ${s.nextStep.trim() || 'не определён'}`,
     `Оценка менеджера: ${s.managerScore}/10 — ${s.managerComment.trim() || '—'}`,
+    ...(opts.scores?.length ? [`Оценки звонков: ${opts.scores.map((p) => `${p} %`).join(', ')}`] : []),
   ].join('\n');
 }
 
@@ -285,7 +286,9 @@ export async function analyzeGroup(deps: CallsDeps, accountId: number, g: Group)
     transcripts.set(c.id, roles.size ? { ...t, segments: t.segments.map((seg) => (seg.speaker && roles.has(seg.speaker) ? { ...seg, role: roles.get(seg.speaker) } : seg)) } : t);
   }
   const cost = { llmUsd: res.cost.usd, llmRub: res.cost.usd * llm.usdRubRate, llmInputTokens: res.cost.inputTokens, llmOutputTokens: res.cost.outputTokens, sttRub: g.calls.reduce((n, c) => n + Number((c.cost as { sttRub?: number } | null)?.sttRub ?? 0), 0), sttUsd: g.calls.reduce((n, c) => n + Number((c.cost as { sttUsd?: number } | null)?.sttUsd ?? 0), 0) };
-  const noteText = business.length ? formatDayNote(g.day, res.summary, { calls: g.calls, truncated: tl.truncated, byContact: g.leadId === null }) : null;
+  // RFD-AI-AGENT-CALL-SCORECARD, п. 1.7: проценты оценок звонков дня по скрипту (если уже посчитаны) — строкой в примечании.
+  const scores = (await deps.scorecards.forCalls(accountId, g.calls.map((c) => c.id)).catch(() => [])).filter((x) => x.business && x.percent !== null).map((x) => x.percent as number);
+  const noteText = business.length ? formatDayNote(g.day, res.summary, { calls: g.calls, truncated: tl.truncated, byContact: g.leadId === null, scores }) : null;
   return { group: g, summary: res.summary, used: tl.used, business, truncated: tl.truncated, transcripts, noteText, cost, provider: res.provider, model: res.model, attempts: res.attempts, raw: res.raw };
 }
 

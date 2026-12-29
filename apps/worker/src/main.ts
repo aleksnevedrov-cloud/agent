@@ -31,7 +31,7 @@ import { handleReactivationReply, REACTIVATION_EVERY_MS, REACTIVATION_JOB, runRe
 import { runSiteChatIdleAll, runSiteChatLive, runSiteChatSync, SITE_CHAT_IDLE_EVERY_MS, SITE_CHAT_IDLE_JOB, SITE_CHAT_SYNC_EVERY_MS, SITE_CHAT_SYNC_JOB, type SiteTurnDeps } from '@retail/agent';
 import { reactivationDeps } from './reactivation-deps.ts';
 import { buildLocalSources } from './local-sources.ts';
-import { amoRaw, CALLS_DAY_CHECK_EVERY_MS, CALLS_DAY_JOB, CALLS_POLL_EVERY_MS, CALLS_POLL_JOB, CALLS_QUEUE, CallsRepo, DaySummariesRepo, REFUSAL_EVERY_MS, REFUSAL_JOB, RefusalsRepo, runCallsPollAll, runDaySummaryIfDue, runRefusalPollAll, runUnsortedCallbackAll, UNSORTED_CALLBACK_EVERY_MS, UNSORTED_CALLBACK_JOB, type CallsDeps } from '@core/calls';
+import { amoRaw, CALLS_DAY_CHECK_EVERY_MS, CALLS_DAY_JOB, CALLS_POLL_EVERY_MS, CALLS_POLL_JOB, CALLS_QUEUE, CallsRepo, DaySummariesRepo, REFUSAL_EVERY_MS, REFUSAL_JOB, RefusalsRepo, runCallsPollAll, runDaySummaryIfDue, runRefusalPollAll, runScorecardsAll, runUnsortedCallbackAll, SCORECARD_EVERY_MS, SCORECARD_JOB, ScorecardsRepo, UNSORTED_CALLBACK_EVERY_MS, UNSORTED_CALLBACK_JOB, type CallsDeps } from '@core/calls';
 import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import { pino } from 'pino';
@@ -148,6 +148,7 @@ const callsDeps: CallsDeps = {
   calls: callsRepo,
   days: daySummaries,
   refusals: new RefusalsRepo(db),
+  scorecards: new ScorecardsRepo(db),
   journal,
   accounts,
   tokenService,
@@ -214,6 +215,8 @@ await maintenance.upsertJobScheduler(TASKS_EVENING_JOB, { every: TASKS_EVENING_E
 const callsQueue = new Queue(CALLS_QUEUE, { connection });
 await callsQueue.upsertJobScheduler(CALLS_POLL_JOB, { every: CALLS_POLL_EVERY_MS }, { name: CALLS_POLL_JOB, opts: { removeOnComplete: 50, removeOnFail: 50 } });
 await callsQueue.upsertJobScheduler(CALLS_DAY_JOB, { every: CALLS_DAY_CHECK_EVERY_MS }, { name: CALLS_DAY_JOB, opts: { removeOnComplete: 50, removeOnFail: 50 } });
+// RFD-AI-AGENT-CALL-SCORECARD: оценка каждого расшифрованного делового звонка по шагам скрипта — раз в 5 минут.
+await callsQueue.upsertJobScheduler(SCORECARD_JOB, { every: SCORECARD_EVERY_MS }, { name: SCORECARD_JOB, opts: { removeOnComplete: 50, removeOnFail: 50 } });
 // Файлы Wazzup в обе стороны (RFD-AI-AGENT-WA-FILES): раз в 5 минут, тем же DocumentService, что вложения писем; не больше 2 файлов одновременно.
 await callsQueue.upsertJobScheduler(WAZZUP_FILES_JOB, { every: WAZZUP_FILES_EVERY_MS }, { name: WAZZUP_FILES_JOB, opts: { removeOnComplete: 50, removeOnFail: 50 } });
 // Анализ сделки при переносе в «Отказ» (RFD-AI-AGENT-REFUSAL-ANALYSIS): события lead_status_changed раз в 5 минут.
@@ -244,6 +247,11 @@ const callsWorker = new Worker(
       const results = await runCallsPollAll(callsDeps);
       for (const r of results) if (r.enabled && (r.inserted || r.downloaded || r.unavailable || r.failed || r.errors.length || r.transcribed?.transcribed || r.transcribed?.failed)) log.info({ ...r }, 'calls-poll: аккаунт опрошен');
       return { accounts: results.filter((r) => r.enabled).length, inserted: results.reduce((n, r) => n + r.inserted, 0) };
+    }
+    if (job.name === SCORECARD_JOB) {
+      const results = await runScorecardsAll(callsDeps, { publicUrl: env.PUBLIC_URL, secret: env.AMO_CLIENT_SECRET });
+      for (const r of results) if (r.enabled && (r.scored || r.errors)) log.info({ ...r }, 'calls-scorecard: оценки звонков по скрипту');
+      return { accounts: results.filter((r) => r.enabled).length, scored: results.reduce((n, r) => n + r.scored, 0) };
     }
     if (job.name === WAZZUP_FILES_JOB) {
       const files = await runWazzupFiles({ wazzup: wazzupRepo, settings, journal, documents: docs }, log);

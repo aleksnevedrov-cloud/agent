@@ -350,7 +350,7 @@ export class DaySummariesRepo {
 
 const num = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
 
-function mapCall(r: Record<string, unknown>): CallRow {
+export function mapCall(r: Record<string, unknown>): CallRow {
   return {
     id: Number(r.id),
     accountId: Number(r.account_id),

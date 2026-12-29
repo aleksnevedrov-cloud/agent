@@ -3,6 +3,7 @@ import type { AccountsRepo, JournalRepo, WidgetSettings } from '@core/db';
 import type { ChatRoute, LlmGateway, PricingOverrides } from '@core/llm';
 import type { Alerter } from '@core/shared';
 import type { CallsRepo, DaySummariesRepo, RefusalsRepo } from './repo.ts';
+import type { ScorecardsRepo } from './scorecard-repo.ts';
 
 /** Настройки звонков — блок calls настроек виджета розницы. */
 export type CallsSettings = WidgetSettings['calls'];
@@ -24,6 +25,8 @@ export interface CallsDeps {
   days: DaySummariesRepo;
   /** RFD-AI-AGENT-REFUSAL-ANALYSIS: анализы сделок при отказе. */
   refusals: RefusalsRepo;
+  /** RFD-AI-AGENT-CALL-SCORECARD: оценки звонков по шагам скрипта. */
+  scorecards: ScorecardsRepo;
   journal: JournalRepo;
   accounts: Pick<AccountsRepo, 'get'>;
   tokenService: Pick<TokenService, 'getAccessToken'>;

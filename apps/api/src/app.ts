@@ -3,6 +3,7 @@ import rateLimit from '@fastify/rate-limit';
 import { normalizeAccountDomain } from '@core/amo';
 import Fastify, { type FastifyError, type FastifyServerOptions } from 'fastify';
 import type { Deps } from './deps.ts';
+import { callsReportRoutes } from './routes/calls-report.ts';
 import { healthRoutes } from './routes/health.ts';
 import { legalRoutes } from './routes/legal.ts';
 import { mailFilesRoutes } from './routes/mail-files.ts';
@@ -44,6 +45,7 @@ export async function buildApp(deps: Deps, opts: FastifyServerOptions = {}) {
   });
 
   healthRoutes(app, deps);
+  callsReportRoutes(app, deps);
   legalRoutes(app);
   mailFilesRoutes(app, deps);
   oauthRoutes(app, deps);

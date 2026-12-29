@@ -9,6 +9,7 @@ import { TaskScopeSettings } from './TaskScope.tsx';
 import { ReactivationSettings } from './Reactivation.tsx';
 import { SiteChatSettings } from './SiteChatSettings.tsx';
 import { SiteChatDialogs } from './SiteChatDialogs.tsx';
+import { ScorecardSettings } from './ScorecardSettings.tsx';
 import { WazzupSettings } from './WazzupSettings.tsx';
 import { Journal } from './Journal.tsx';
 import { PricingEditor } from './PricingEditor.tsx';
@@ -40,6 +41,7 @@ const TABS = [
   ['reactivation', 'Догон после отказа'],
   ['siteChat', 'Чат сайта'],
   ['siteDialogs', 'Диалоги сайта'],
+  ['scorecard', 'Оценка звонков'],
   ['email', 'Почта'],
   ['wazzup', 'Wazzup'],
   ['catalog', 'Каталог'],
@@ -53,7 +55,7 @@ const TABS = [
   ['versions', 'Версии'],
 ] as const;
 type Tab = (typeof TABS)[number][0];
-const SETTINGS_TABS = new Set<Tab>(['status', 'behavior', 'model', 'where', 'handoff', 'reactivation', 'siteChat', 'email', 'catalog', 'limits']);
+const SETTINGS_TABS = new Set<Tab>(['status', 'behavior', 'model', 'where', 'handoff', 'reactivation', 'siteChat', 'scorecard', 'email', 'catalog', 'limits']);
 
 /**
  * Расширенные настройки виджета (раздел 11.1 ТЗ). Рисуется и на своей странице (advanced_settings),
@@ -472,6 +474,7 @@ function SettingsForm(props: { api: WidgetApi; status: Status; initial: WidgetSe
       )}
       {tab === 'reactivation' && <ReactivationSettings value={draft.reactivation} dict={dict} onChange={(patch) => set('reactivation', patch)} />}
       {tab === 'siteChat' && <SiteChatSettings api={api} value={draft.siteChat} onChange={(patch) => set('siteChat', patch)} />}
+      {tab === 'scorecard' && <ScorecardSettings value={draft.calls.scorecard} onChange={(patch) => set('calls', { scorecard: { ...draft.calls.scorecard, ...patch } })} />}
       {tab === 'wazzup' && <WazzupSettings api={api} />}
       {tab === 'knowledge' && <Knowledge api={api} />}
       {tab === 'pricing' && <PricingEditor api={api} />}
