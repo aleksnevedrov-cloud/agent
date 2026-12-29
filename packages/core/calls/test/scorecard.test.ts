@@ -8,7 +8,7 @@ import { AccountsRepo, JournalRepo, SettingsRepo, widgetSettingsSchema, type Db 
 import type { LlmGateway, RoutedResponse } from '@core/llm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { freshDb } from '../../db/test/setup.ts';
-import { CALL_ERROR_KIND, CALL_SCORE_KIND, fillGroupItems, formatDayNote, formatScorecardBlock, formatScorecardText, mskDayStart, renderScorecardHtml, runDaySummary, runScorecards, scorecardBlock, scoreSteps, shortReason, shortStepTitle, signCallReport, transcriptForModel, verifyCallReport, type AmoRaw, type CallsDeps, type CallTranscript, type Group, type ScorecardRow, type ScorecardStep } from '../src/index.ts';
+import { CALL_ERROR_KIND, CALL_SCORE_KIND, fillGroupItems, formatDayNote, formatScorecardBlock, formatScorecardText, mskDayStart, cleanReason, renderScorecardHtml, runDaySummary, runScorecards, scorecardBlock, scoreSteps, shortReason, shortStepTitle, signCallReport, transcriptForModel, verifyCallReport, type AmoRaw, type CallsDeps, type CallTranscript, type Group, type ScorecardRow, type ScorecardStep } from '../src/index.ts';
 import { depsOf } from './helpers.ts';
 
 const ACC = 1;
@@ -18,16 +18,16 @@ const MP3 = new Uint8Array([0x49, 0x44, 0x33, 0x04, 0, 0, 0, 0, 0, 0x0a, 0xff, 0
 const GOOD = {
   business: true,
   steps: [
-    { n: 1, score: 2, evidence: 'Компания РФ-Двери, Мария, звоню по вашей заявке', reason: null },
-    { n: 2, score: 0, evidence: 'план беседы не озвучен', reason: null },
-    { n: 3, score: 2, evidence: 'три межкомнатные 800×2000, эмаль', reason: null },
-    { n: 4, score: 1, evidence: 'новостройка, этап ремонта не уточнён', reason: null },
-    { n: 5, score: 0, evidence: 'бюджет не спрашивали', reason: null },
-    { n: 6, score: 2, evidence: 'двери нужны к концу января', reason: null },
-    { n: 7, score: 2, evidence: 'предложила замер в четверг', reason: null },
-    { n: 8, score: 1, evidence: 'назвала Турин 1 без привязки к потребности', reason: null },
-    { n: 9, score: null, evidence: '', reason: 'возражений не было' },
-    { n: 10, score: 2, evidence: 'замер в четверг в 12:00', reason: null },
+    { n: 1, score: 2, evidence: 'Компания РФ-Двери, Мария, звоню по вашей заявке', reason: null, short: 'представилась, назвала компанию и повод' },
+    { n: 2, score: 0, evidence: 'план беседы не озвучен', reason: null, short: 'план беседы не озвучен' },
+    { n: 3, score: 2, evidence: 'три межкомнатные 800×2000, эмаль', reason: null, short: 'уточнила тип, количество, размеры и покрытие' },
+    { n: 4, score: 1, evidence: 'новостройка, этап ремонта не уточнён', reason: null, short: 'объект известен, этап ремонта не уточнён' },
+    { n: 5, score: 0, evidence: 'Бюджет клиента не обсуждался', reason: null, short: 'не обсуждался' },
+    { n: 6, score: 2, evidence: 'двери нужны к концу января', reason: null, short: 'срок выяснен' },
+    { n: 7, score: 2, evidence: 'предложила замер в четверг', reason: null, short: 'замер предложен' },
+    { n: 8, score: 1, evidence: 'назвала Турин 1 без привязки к потребности', reason: null, short: 'модель названа без привязки к потребности' },
+    { n: 9, score: null, evidence: '', reason: 'возражений не было', short: 'возражений не было' },
+    { n: 10, score: 2, evidence: 'замер в четверг в 12:00', reason: null, short: 'замер назначен на четверг 12:00' },
   ],
   orderOk: true,
   client: {
@@ -226,6 +226,25 @@ describe('оценка звонков по скрипту (БД розницы, 
     expect(long.startsWith(r.slice(0, -1))).toBe(true);
     expect(long.charAt(r.length - 1)).toBe(' ');
     expect(shortReason('  «Да, давайте замер»  ')).toBe('Да, давайте замер');
+    // Старые оценки без short: цитаты и повтор названия шага убираются кодом, обрезка по концу предложения.
+    expect(cleanReason('Бюджет клиента не обсуждался', 'Бюджет')).toBe('не обсуждался');
+    expect(cleanReason('Бюджет — не обсуждался', 'Бюджет')).toBe('не обсуждался');
+    expect(cleanReason('Следующий шаг с датой: менеджер сказал «я вам перезвоню», дату не назначил', 'Следующий шаг с конкретной датой: замер, визит в салон, отправка расчёта')).toBe('менеджер сказал, дату не назначил');
+    expect(cleanReason('Приветствие: «Компания РФ-Двери, Мария». Назвал компанию и себя. Повод разговора не прозвучал, хотя клиент ждал объяснения, зачем звонят, и переспросил дважды', 'Приветствие: представился, назвал компанию и повод звонка')).toBe('назвал компанию и себя. Повод разговора не прозвучал, хотя клиент ждал объяснения, зачем звонят, и переспросил дважды');
+    expect(cleanReason('Презентация: долго перечислял все модели каталога подряд. Про потребность клиента не спросил. В конце предложил самому посмотреть сайт и выбрать, что понравится, а потом перезвонить', 'Презентация с опорой на потребность клиента')).toBe('долго перечислял все модели каталога подряд. Про потребность клиента не спросил');
+    // Замечания обзора: граница слова, остаток «клиента», осиротевшее «: —», стоп-слова, запятые в названии шага.
+    expect(cleanReason('Бюджетные ожидания клиента не выяснены', 'Бюджет')).toBe('бюджетные ожидания клиента не выяснены');
+    expect(cleanReason('Приветствием ограничился, повод не назвал', 'Приветствие: представился, назвал компанию и повод звонка')).toBe('приветствием ограничился, повод не назвал');
+    expect(cleanReason('Бюджет клиента', 'Бюджет')).toBe('бюджет клиента');
+    expect(cleanReason('Менеджер: «перезвоню» — дату не назначил', 'Следующий шаг с конкретной датой')).toBe('менеджер — дату не назначил');
+    expect(cleanReason('С клиентом: спорил', 'Следующий шаг с конкретной датой')).toBe('с клиентом: спорил');
+    expect(cleanReason('Замер и монтаж — не предлагались', 'Замер, доставка, монтаж — предложил и уточнил')).toBe('не предлагались');
+    expect(cleanReason('Замер не предлагали', 'Замер, доставка, монтаж — предложил и уточнил')).toBe('не предлагали');
+    const nullRow = row({ steps: [{ n: 1, title: sc.steps[8]!, score: null, evidence: '', reason: 'не оценивался', short: 'не оценивался: возражений не было' }], score: 0, maxScore: 0, percent: 0 });
+    expect(formatScorecardBlock([nullRow], calls, sc, () => null)[1]).toBe('⚪ 1. Работа с возражениями — не оценивался: возражений не было');
+    expect(formatScorecardBlock([row({ steps: [{ n: 1, title: sc.steps[8]!, score: null, evidence: '', reason: 'не оценивался' }], score: 0, maxScore: 0, percent: 0 })], calls, sc, () => null)[1]).toBe('⚪ 1. Работа с возражениями — не оценивался');
+    const oldRow = row({ steps: [{ n: 1, title: sc.steps[0]!, score: 0, evidence: 'Бюджет клиента не обсуждался «ну сколько вы готовы потратить»', reason: null }], score: 0, maxScore: 2, percent: 0 });
+    expect(formatScorecardBlock([oldRow], calls, sc, () => null)[1]).toBe('🔴 1. Приветствие — бюджет клиента не обсуждался');
     // Два деловых звонка — два блока через пустую строку; не деловой пропущен.
     const two = formatScorecardBlock([low, row({ id: 3, callId: 7764, calledAt: calls[1]!.calledAt, percent: 85, score: 17, maxScore: 20 }), row({ id: 2, callId: 7765, business: false, percent: null })], calls, sc, () => null);
     expect(two.filter((l) => l === '')).toHaveLength(1);
@@ -267,9 +286,10 @@ describe('оценка звонков по скрипту (БД розницы, 
     expect(heads).toHaveLength(3);
     for (const h of heads) expect(h).toMatch(/^Оценка по скрипту — звонок \d{2}:\d{2} \(3:05\): 12 из 18 = 67 % 🔴 ниже порога, лид: Квалифицирован \(4\/4\)$/);
     expect(block.split('\n').filter((l) => l === '')).toHaveLength(2); // три блока — две пустые строки между ними
-    expect(block).toContain('🔴 5. Бюджет — бюджет не спрашивали');
+    expect(block).toContain('🔴 5. Бюджет — не обсуждался');
     expect(block).toContain('⚪ 9. Работа с возражениями — не оценивался: возражений не было');
-    expect(block).toContain('🟢 10. Следующий шаг с конкретной датой — замер в четверг в 12:00');
+    expect(block).toContain('🟢 10. Следующий шаг с конкретной датой — замер назначен на четверг 12:00');
+    expect((await deps.scorecards.forCalls(ACC, (await deps.calls.list(ACC, { leadId: 90141 })).map((c) => c.id)))[0]?.steps[4]?.short).toBe('не обсуждался');
     expect(block).toContain('Что упустили: программирование разговора, бюджет');
     expect(block).toMatch(/Полный отчёт: https:\/\/ai\.test\.ru\/calls\/\d+\/report\?a=1&t=[A-Za-z0-9_-]+/);
     expect(note.split('Оценка менеджера: 8/10 — Хорошо.\n\n')).toHaveLength(2); // текст итога до блока не изменился

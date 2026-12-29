@@ -16,6 +16,8 @@ export interface ScorecardStep {
   /** Цитата или факт из звонка. */
   evidence: string;
   reason: string | null;
+  /** RFD-AI-AGENT-CALL-SCORECARD-STEPS, п. 2.4: короткая причина своими словами (≤ 120 знаков) для примечания; у старых оценок нет. */
+  short?: string | null;
 }
 
 export interface ClientPoint {
