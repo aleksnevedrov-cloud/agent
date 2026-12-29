@@ -574,6 +574,26 @@ export class Store {
     return r.rows.map(templateRow);
   }
 
+  /**
+   * Встроенные общие шаблоны: один раз на аккаунт. Отметка в templates_seeded ставится при первом вызове;
+   * шаблоны создаются только если у аккаунта ещё нет общих. Возвращает число созданных шаблонов.
+   */
+  async seedDefaultTemplates(accountId: number, defaults: readonly { title: string; text: string; folder: string }[]): Promise<number> {
+    const mark = await this.db.query('INSERT INTO templates_seeded (account_id) VALUES ($1) ON CONFLICT DO NOTHING', [accountId]);
+    if ((mark.rowCount ?? 0) === 0) return 0;
+    const has = await this.db.query('SELECT 1 FROM templates WHERE account_id = $1 AND owner_user_id IS NULL LIMIT 1', [accountId]);
+    if (has.rows.length) return 0;
+    for (const t of defaults) {
+      await this.db.query("INSERT INTO templates (account_id, owner_user_id, title, text, folder, attachments) VALUES ($1, NULL, $2, $3, $4, '[]')", [
+        accountId,
+        t.title,
+        t.text,
+        t.folder,
+      ]);
+    }
+    return defaults.length;
+  }
+
   async templateById(accountId: number, id: number): Promise<Template | null> {
     const r = await this.db.query('SELECT * FROM templates WHERE account_id = $1 AND id = $2', [accountId, id]);
     return r.rows[0] ? templateRow(r.rows[0]) : null;

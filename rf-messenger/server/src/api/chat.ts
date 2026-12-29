@@ -6,6 +6,7 @@ import type { Principal } from '../auth.ts';
 import { StartChatError, type WindowSendInput } from '../bridge.ts';
 import { CHAT_START_KINDS, KIND_TEXT, PHONE_START_KINDS } from '../channels.ts';
 import { normalizePhone } from '../connectors/types.ts';
+import { DEFAULT_TEMPLATES } from '../default-templates.ts';
 import type { ChatEvent } from '../events.ts';
 import type { Channel, Chat, Message, Template } from '../store.ts';
 import type { ApiDeps } from './app.ts';
@@ -358,6 +359,7 @@ export async function chatRoutes(app: FastifyInstance, deps: ChatRouteDeps): Pro
       // ---------- Шаблоны ----------
       w.get('/templates', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } }, async (req) => {
         const p = who(req);
+        await store.seedDefaultTemplates(p.accountId, DEFAULT_TEMPLATES);
         return { templates: (await store.listTemplates(p.accountId, p.userId)).map(templateView) };
       });
 

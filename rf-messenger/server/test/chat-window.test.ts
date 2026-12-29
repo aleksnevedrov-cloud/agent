@@ -371,6 +371,25 @@ describe('окно переписки: история и живые событи
 });
 
 describe('шаблоны сообщений', () => {
+  it('встроенные общие шаблоны заводятся один раз при первом открытии списка и не возвращаются после удаления', async () => {
+    const acc = ACCOUNT + 1;
+    const h = { 'x-auth-token': await token({ account_id: acc, is_admin: false, user_id: MANAGER }), 'content-type': 'application/json' };
+    const a = { 'x-auth-token': await token({ account_id: acc }), 'content-type': 'application/json' };
+    const first = (await app.inject({ method: 'GET', url: '/chat/v1/templates', headers: h })).json().templates;
+    expect(first.map((x: { title: string }) => x.title).sort()).toEqual(['Замер', 'Отказ', 'Приветствие']);
+    expect(first.every((x: { shared: boolean }) => x.shared)).toBe(true);
+    expect(first.find((x: { title: string }) => x.title === 'Замер').text).toContain('замерный лист');
+    // Повторное открытие не дублирует.
+    expect((await app.inject({ method: 'GET', url: '/chat/v1/templates', headers: h })).json().templates).toHaveLength(3);
+    // Администратор удалил — шаблон не появляется снова.
+    const gone = first.find((x: { title: string }) => x.title === 'Отказ');
+    expect((await app.inject({ method: 'DELETE', url: `/chat/v1/templates/${gone.id}`, headers: a })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url: '/chat/v1/templates', headers: h })).json().templates).toHaveLength(2);
+    // Другой аккаунт получает свой комплект, удаление в первом его не касается.
+    const otherAcc = (await app.inject({ method: 'GET', url: '/chat/v1/templates', headers: await manager() })).json().templates;
+    expect(otherAcc.map((x: { title: string }) => x.title).sort()).toEqual(['Замер', 'Отказ', 'Приветствие']);
+  });
+
   it('общие — администратор, личные — каждый свои; частые сверху; чужие личные не видны и не правятся', async () => {
     const h = await manager();
     expect((await app.inject({ method: 'POST', url: '/chat/v1/templates', headers: h, payload: { title: 'Общий', text: 'x', shared: true } })).statusCode).toBe(403);
