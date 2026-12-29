@@ -21,6 +21,8 @@ export interface DemoOptions {
   /** ГГГГ-ММ-ДД по Москве; нет — день последнего звонка с записью (нет звонков — сегодня). */
   date?: string;
   post?: boolean;
+  /** RFD-AI-AGENT-CALL-SCORECARD-DAYNOTE: построить текст итога за день заново по всей ленте (включая уже учтённое), без записи. */
+  rebuild?: boolean;
   waitMs?: number;
   now?: () => Date;
   sleep?: (ms: number) => Promise<void>;
@@ -96,8 +98,10 @@ export async function runCallsDemo(deps: CallsDeps, o: DemoOptions): Promise<Dem
   for (const r of notReady) out(`  звонок ${r.id} (${r.direction === 'in' ? 'вх' : 'исх'} ${r.phone}, ${r.calledAt.toISOString()}): ${r.status} — ${r.error ?? 'расшифровка ещё идёт'}`);
 
   // Лента дня: звонки без итога + все источники; уже учтённое в прежних итогах дня — не берём.
-  const g: Group = { key: `lead:${o.leadId}:${day}`, leadId: o.leadId, contactId: null, day, calls: ready.filter((r) => r.daySummaryId === null), items: [] };
-  const warnings = await fillGroupItems(deps, o.accountId, s, amo, client, g, since, until);
+  if (o.rebuild && o.post) throw new Error('--rebuild и --post вместе нельзя: пересборка только показывает текст');
+  const g: Group = { key: `lead:${o.leadId}:${day}`, leadId: o.leadId, contactId: null, day, calls: o.rebuild ? ready : ready.filter((r) => r.daySummaryId === null), items: [] };
+  const warnings = await fillGroupItems(deps, o.accountId, s, amo, client, g, since, until, { includeSummarized: o.rebuild === true });
+  if (o.rebuild) out('Режим пересборки: лента за день целиком, итог считается заново, в amoCRM и таблицы ничего не пишется.');
   for (const w of warnings) out(`  источник не прочитан: ${w}`);
   const prior = await deps.days.summarizedItemIds(o.accountId, { leadId: o.leadId, contactId: null }, day);
   const base: DemoResult = { day, calls: rows.length, transcribed: ready.length, notReady: notReady.length, items: g.items.length + prior.size, newItems: g.items.length, noteText: null, posted: null, cost: null };

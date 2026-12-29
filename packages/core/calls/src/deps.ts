@@ -43,6 +43,8 @@ export interface CallsDeps {
   accountIds(): Promise<number[]>;
   /** RFD-AI-AGENT-CALLS-DAY-FULL: локальные источники общения (таблицы розницы); нет — только звонки и источники amo. */
   sources?: LocalSources;
+  /** RFD-AI-AGENT-CALL-SCORECARD: адрес API и секрет подписи для ссылок на отчёт об оценке звонка (PUBLIC_URL, AMO_CLIENT_SECRET). */
+  reportLink?: { publicUrl: string; secret: string };
 }
 
 export interface LocalMessage {

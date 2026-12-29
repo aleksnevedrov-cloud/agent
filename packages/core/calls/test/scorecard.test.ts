@@ -8,7 +8,7 @@ import { AccountsRepo, JournalRepo, SettingsRepo, widgetSettingsSchema, type Db 
 import type { LlmGateway, RoutedResponse } from '@core/llm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { freshDb } from '../../db/test/setup.ts';
-import { CALL_ERROR_KIND, CALL_SCORE_KIND, formatDayNote, formatScorecardText, renderScorecardHtml, runDaySummary, runScorecards, scoreSteps, signCallReport, transcriptForModel, verifyCallReport, type AmoRaw, type CallsDeps, type CallTranscript, type ScorecardStep } from '../src/index.ts';
+import { CALL_ERROR_KIND, CALL_SCORE_KIND, fillGroupItems, formatDayNote, formatScorecardBlock, formatScorecardText, mskDayStart, renderScorecardHtml, runDaySummary, runScorecards, scorecardBlock, scoreSteps, shortStepTitle, signCallReport, transcriptForModel, verifyCallReport, type AmoRaw, type CallsDeps, type CallTranscript, type Group, type ScorecardRow, type ScorecardStep } from '../src/index.ts';
 import { depsOf } from './helpers.ts';
 
 const ACC = 1;
@@ -189,25 +189,71 @@ describe('оценка звонков по скрипту (БД розницы, 
     expect(errs.find((e) => e.summary.includes(`Оценка звонка ${bad} не выполнена`))?.summary).toContain('не принят дважды');
   });
 
-  it('итог дня: строка «Оценки звонков» из готовых оценок; настройка scorecard.enabled=false — задание не берёт звонки', async () => {
-    expect(formatDayNote('2026-12-28', { summary: 'x', agreements: [], nextStep: '', managerScore: 7, managerComment: '', counts: { calls: 2, messages: 0, emails: 0, notes: 0 }, totalCallDuration: 370, sourceIds: [], speakers: [] }, { scores: [39, 82] })).toContain('Оценка менеджера: 7/10 — —\nОценки звонков: 39 %, 82 %');
-    // Звонки сделки за сегодня с оценками → в примечании итога дня последняя строка с процентами.
+  it('блок «Оценка по скрипту» (чистая функция): три строки на деловой звонок, не деловой пропущен, пометки по порогам, короткие названия шагов, без ссылки — две строки', () => {
+    const sc = widgetSettingsSchema.parse({}).calls.scorecard;
+    const at = new Date('2026-12-28T13:06:00Z'); // 16:06 МСК
+    const steps = (zeros: number[]): ScorecardStep[] => sc.steps.map((title, i) => ({ n: i + 1, title, score: zeros.includes(i + 1) ? 0 : 2, evidence: 'x', reason: null }));
+    const row = (over: Partial<ScorecardRow>): ScorecardRow => ({ id: 1, accountId: ACC, callId: 7763, leadId: 92179, managerId: 5, calledAt: at, business: true, steps: steps([]), score: 20, maxScore: 20, percent: 100, orderOk: true, client: null, leadGrade: 2, leadGradeLabel: 'Холодный', summary: '', strengths: '', missed: 'Не спросил бюджет и сроки', nextStep: null, provider: null, model: null, cost: null, createdAt: at, ...over });
+    const calls = [{ id: 7763, calledAt: at, durationSec: 46 }, { id: 7764, calledAt: new Date(at.getTime() + 600_000), durationSec: 90 }];
+    const low = row({ steps: steps([5, 6, 4, 7, 10]), score: 2, maxScore: 18, percent: 11 });
+    const lines = formatScorecardBlock([low, row({ id: 2, callId: 7764, business: false, percent: null })], calls, sc, (id) => `https://ai.rf-dveri.ru/calls/${id}/report?a=1&t=sig`);
+    expect(lines).toEqual(['Оценка по скрипту — звонок 16:06 (0:46): 2 из 18 = 11 % — ниже порога, лид: Холодный (2/4)', 'Что упустили: объект и ситуация, бюджет, сроки, замер, доставка, монтаж, следующий шаг с конкретной датой', 'Полный отчёт: https://ai.rf-dveri.ru/calls/7763/report?a=1&t=sig']);
+    expect(formatScorecardBlock([row({ percent: 85, score: 17, maxScore: 20 })], calls, sc, () => null)).toEqual(['Оценка по скрипту — звонок 16:06 (0:46): 17 из 20 = 85 % — хорошо, лид: Холодный (2/4)', 'Что упустили: Не спросил бюджет и сроки']);
+    expect(formatScorecardBlock([row({ percent: 75, score: 15, maxScore: 20 })], calls, sc, () => null)[0]).toBe('Оценка по скрипту — звонок 16:06 (0:46): 15 из 20 = 75 %, лид: Холодный (2/4)');
+    expect(formatScorecardBlock([row({ id: 2, callId: 7764, business: false, percent: null })], calls, sc, () => null)).toEqual([]);
+    expect(shortStepTitle('Выявление потребности: какие двери (межкомнатные / входные), количество')).toBe('выявление потребности');
+    const note = formatDayNote('2026-12-28', { summary: 'x', agreements: [], nextStep: '', managerScore: 7, managerComment: '', counts: { calls: 1, messages: 0, emails: 0, notes: 0 }, totalCallDuration: 46, sourceIds: [], speakers: [] }, { scorecard: lines });
+    expect(note).toContain('Оценка менеджера: 7/10 — —\n\nОценка по скрипту — звонок 16:06 (0:46): 2 из 18 = 11 %');
+    expect(formatDayNote('2026-12-28', { summary: 'x', agreements: [], nextStep: '', managerScore: 7, managerComment: '', counts: { calls: 1, messages: 0, emails: 0, notes: 0 }, totalCallDuration: 46, sourceIds: [], speakers: [] }, { scorecard: [] })).toMatch(/Оценка менеджера: 7\/10 — —$/);
+  });
+
+  it('итог дня: блок по деловым звонкам дня со ссылками; звонок без оценки оценивается в рамках итога (без повторных вызовов по оценённым); enabled=false — блока нет; пересборка берёт всю ленту', async () => {
+    // К этому моменту у сделки 90141 за день: два звонка с оценкой 67 %, не деловой, короткий, без расшифровки и звонок, у которого оценка дважды не удалась.
+    const before = (await deps.scorecards.forCalls(ACC, (await deps.calls.list(ACC, { leadId: 90141 })).map((c) => c.id))).length;
     const dayLlm = fakeLlm();
-    const dayDeps: CallsDeps = { ...deps, llmFor: async () => ({ llm: dayLlm.llm, route: { primary: { provider: 'openai' as const, model: 'gpt-5.2' }, fallback: null }, pricing: {}, usdRubRate: 90 }) };
-    dayLlm.queue({ summary: 'Согласован замер.', agreements: ['Замер в четверг'], nextStep: 'Замер.', managerScore: 8, managerComment: 'Хорошо.', counts: { calls: 0, messages: 0, emails: 0, notes: 0 }, totalCallDuration: 0, sourceIds: [], speakers: [] });
-    // sourceIds заполним по факту: модель-заглушка не знает id, подменяем через второй вызов с id из запроса.
+    let scorecardCalls = 0;
     dayLlm.llm.chat = (async (req, r) => {
       const content = String(req.messages[0]?.content ?? '');
-      const ids = [...content.matchAll(/\[(call:\d+)\]/g)].map((m) => m[1]);
-      const text = JSON.stringify({ summary: 'Согласован замер.', agreements: ['Замер в четверг'], nextStep: 'Замер.', managerScore: 8, managerComment: 'Хорошо.', counts: { calls: ids.length, messages: 0, emails: 0, notes: 0 }, totalCallDuration: 0, sourceIds: ids, speakers: [] });
+      let text: string;
+      if (content.includes('Шаги скрипта:')) {
+        scorecardCalls++;
+        text = JSON.stringify(GOOD);
+      } else {
+        const ids = [...content.matchAll(/\[(call:\d+)\]/g)].map((m) => m[1]);
+        text = JSON.stringify({ summary: 'Согласован замер.', agreements: ['Замер в четверг'], nextStep: 'Замер.', managerScore: 8, managerComment: 'Хорошо.', counts: { calls: ids.length, messages: 0, emails: 0, notes: 0 }, totalCallDuration: 0, sourceIds: ids, speakers: [] });
+      }
       return { text, toolCalls: [], stopReason: 'end', usage: { inputTokens: 100, outputTokens: 50, cachedInputTokens: 0, cacheWriteTokens: 0 }, provider: r.primary.provider, model: r.primary.model, assistantMessage: { role: 'assistant', content: text }, latencyMs: 1, fallbackUsed: false, requested: r.primary, attempts: [] } as unknown as RoutedResponse;
     }) as LlmGateway['chat'];
+    const dayDeps: CallsDeps = { ...deps, reportLink: { publicUrl: 'https://ai.test.ru', secret: 's3cr3t-s3cr3t-s3cr3t' }, llmFor: async () => ({ llm: dayLlm.llm, route: { primary: { provider: 'openai' as const, model: 'gpt-5.2' }, fallback: null }, pricing: {}, usdRubRate: 90 }) };
     const d = await runDaySummary(dayDeps, ACC, { now: () => NOW, sleep: async () => undefined, amo, client, noWait: true });
     expect(d.errors).toBe(0);
+    expect(scorecardCalls).toBe(1); // только звонок без оценки; оценённые — из call_scorecards
+    const after = (await deps.scorecards.forCalls(ACC, (await deps.calls.list(ACC, { leadId: 90141 })).map((c) => c.id))).length;
+    expect(after).toBe(before + 1);
     const note = posts.find((p) => p.path === '/api/v4/leads/90141/notes')?.text ?? '';
-    expect(note).toMatch(/\nОценки звонков: (67 %, )+67 %$/);
+    const block = note.split('\n\n')[1] ?? '';
+    const heads = block.split('\n').filter((l) => l.startsWith('Оценка по скрипту — звонок '));
+    expect(heads).toHaveLength(3);
+    for (const h of heads) expect(h).toMatch(/^Оценка по скрипту — звонок \d{2}:\d{2} \(3:05\): 12 из 18 = 67 % — ниже порога, лид: Квалифицирован \(4\/4\)$/);
+    expect(block).toContain('Что упустили: программирование разговора, бюджет');
+    expect(block).toMatch(/Полный отчёт: https:\/\/ai\.test\.ru\/calls\/\d+\/report\?a=1&t=[A-Za-z0-9_-]+/);
+    expect(note.split('Оценка менеджера: 8/10 — Хорошо.\n\n')).toHaveLength(2); // текст итога до блока не изменился
+    expect(note).not.toContain('Делового разговора нет');
+    // Ссылка из итога — та же подпись, что проверяет /calls/:id/report.
+    const m = /calls\/(\d+)\/report\?a=1&t=([A-Za-z0-9_-]+)/.exec(block)!;
+    expect(verifyCallReport('s3cr3t-s3cr3t-s3cr3t', ACC, Number(m[1]), m[2])).toBe(true);
+
+    // Пересборка за закрытый день (calls-demo --rebuild): уже учтённые записи не отсеиваются.
+    const dayCalls = (await deps.calls.list(ACC, { leadId: 90141 })).filter((c) => c.transcript && !('pending' in c.transcript));
+    const g: Group = { key: 'lead:90141:2026-12-28', leadId: 90141, contactId: null, day: '2026-12-28', calls: dayCalls, items: [] };
+    await fillGroupItems(deps, ACC, (await deps.settingsFor(ACC)).calls, amo, client, g, mskDayStart('2026-12-28'), NOW);
+    expect(g.items.length).toBe(0);
+    const g2: Group = { ...g, calls: dayCalls, items: [] };
+    await fillGroupItems(deps, ACC, (await deps.settingsFor(ACC)).calls, amo, client, g2, mskDayStart('2026-12-28'), NOW, { includeSummarized: true });
+    expect(g2.items.length).toBeGreaterThan(0);
 
     await new SettingsRepo(db).save(ACC, 1, widgetSettingsSchema.parse({ calls: { daySummaryTimeoutSec: 0, scorecard: { enabled: false } } }));
+    expect(await scorecardBlock(dayDeps, ACC, dayCalls)).toEqual([]);
     await insertCall({ calledAt: new Date(NOW.getTime() - 60_000) });
     expect(await run()).toMatchObject({ enabled: false, picked: 0 });
   });

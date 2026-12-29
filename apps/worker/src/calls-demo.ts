@@ -10,6 +10,9 @@ import { buildCallsDeps } from './calls-deps.ts';
  *
  *   docker compose exec worker node apps/worker/dist/calls-demo.js --lead <id сделки> [--date ГГГГ-ММ-ДД] [--post] [--account <id>]
  *
+ * --rebuild (RFD-AI-AGENT-CALL-SCORECARD-DAYNOTE): текст итога за уже закрытый день заново, по всей ленте дня, с блоком
+ * «Оценка по скрипту»; ничего не пишет (с --post не сочетается).
+ *
  * С --refusal (RFD-AI-AGENT-REFUSAL-ANALYSIS) — анализ сделки при отказе за всю её жизнь: без --post только вывод, с --post —
  * примечание в сделку и строки в задачу администратора (один раз на переход).
  *
@@ -59,7 +62,7 @@ try {
     await close();
     process.exit(0);
   }
-  const r = await runCallsDemo(deps, { accountId, leadId, date, post: args.post === true, out: (line) => console.log(line) });
+  const r = await runCallsDemo(deps, { accountId, leadId, date, post: args.post === true, rebuild: args.rebuild === true, out: (line) => console.log(line) });
   console.log(`\nИтого: день ${r.day || '—'}, звонков ${r.calls}, расшифровано ${r.transcribed}, не готово ${r.notReady}, записей ленты ${r.items} (новых ${r.newItems})${r.posted ? `, опубликовано: итог ${r.posted.summaryId}${r.posted.noteId ? `, примечание ${r.posted.noteId}` : ''}` : ''}`);
 } finally {
   await close();

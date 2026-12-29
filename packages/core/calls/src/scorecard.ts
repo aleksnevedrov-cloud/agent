@@ -273,6 +273,38 @@ export function renderScorecardHtml(r: ScorecardRow, call?: Pick<CallRow, 'direc
   return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex, nofollow"><title>${esc(title)}</title><style>body{font-family:system-ui,-apple-system,Arial,sans-serif;max-width:860px;margin:24px auto;padding:0 16px;color:#1B1F23;line-height:1.45}h1{font-size:20px}.pct{display:inline-block;padding:4px 10px;border-radius:6px;color:#fff;background:${tone};font-weight:700}pre{white-space:pre-wrap;font:inherit;background:#F6F8FA;padding:16px;border-radius:8px}</style></head><body><h1>${esc(title)}</h1>${r.percent !== null ? `<p><span class="pct">${r.percent} %</span> ${esc(r.leadGradeLabel ?? '')}</p>` : ''}<pre>${esc(rest.join('\n').trim())}</pre></body></html>`;
 }
 
+/** Короткое имя шага для строки «Что упустили»: до двоеточия, скобки или тире, с маленькой буквы. */
+export function shortStepTitle(title: string): string {
+  const t = title.split(/[:(—–]/)[0]?.trim() ?? title;
+  return t ? t.charAt(0).toLowerCase() + t.slice(1) : title;
+}
+
+const cut = (s: string, max: number): string => (s.length <= max ? s : `${s.slice(0, max - 1).trimEnd()}…`);
+
+/**
+ * RFD-AI-AGENT-CALL-SCORECARD-DAYNOTE: блок «Оценка по скрипту» в конце итога дня — по каждому деловому звонку дня, три строки:
+ * заголовок с процентом и лидом (и пометкой по порогам), «Что упустили» одной строкой, ссылка на полный отчёт.
+ * Не деловые, без оценки и короче минимума — не выводятся; нет ни одного — пустой список (блока нет).
+ */
+export function formatScorecardBlock(rows: ScorecardRow[], calls: Pick<CallRow, 'id' | 'calledAt' | 'durationSec'>[], s: ScorecardSettings, link: (callId: number) => string | null): string[] {
+  const byCall = new Map(calls.map((c) => [c.id, c]));
+  const lines: string[] = [];
+  for (const r of [...rows].sort((a, b) => a.calledAt.getTime() - b.calledAt.getTime() || a.callId - b.callId)) {
+    if (!r.business || r.percent === null) continue;
+    const call = byCall.get(r.callId);
+    const at = r.calledAt.toLocaleTimeString('ru-RU', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit' });
+    const mark = r.percent < s.lowThresholdPct ? ' — ниже порога' : r.percent >= s.goodThresholdPct ? ' — хорошо' : '';
+    const grade = r.leadGrade === null ? '' : `, лид: ${r.leadGradeLabel ?? r.leadGrade} (${r.leadGrade}/${Math.max(1, s.leadGrades.length - 1)})`;
+    lines.push(`Оценка по скрипту — звонок ${at}${call ? ` (${mmss(call.durationSec)})` : ''}: ${r.score} из ${r.maxScore} = ${r.percent} %${mark}${grade}`);
+    const zero = r.steps.filter((st) => st.score === 0).map((st) => shortStepTitle(st.title));
+    const missed = zero.length ? cut(zero.join(', '), 200) : r.missed.trim() ? cut(r.missed.trim().replace(/\s+/g, ' '), 200) : 'нет';
+    lines.push(`Что упустили: ${missed}`);
+    const url = link(r.callId);
+    if (url) lines.push(`Полный отчёт: ${url}`);
+  }
+  return lines;
+}
+
 // ---------- Задание воркера ----------
 
 export interface ScorecardRunResult {
@@ -328,7 +360,7 @@ export async function runScorecards(deps: CallsDeps, accountId: number, o: Score
         accountId,
         ...(leadId ? { leadId } : {}),
         kind: CALL_SCORE_KIND,
-        summary: row.business ? `Оценка звонка ${call.id}: ${row.score} из ${row.maxScore} = ${row.percent} %${mark}; лид: ${row.leadGradeLabel}; ${row.summary.slice(0, 200)}` : `Оценка звонка ${call.id}: делового разговора нет — ${row.summary.slice(0, 200)}`,
+        summary: `${row.business ? `Оценка звонка ${call.id}: ${row.score} из ${row.maxScore} = ${row.percent} %${mark}; лид: ${row.leadGradeLabel}; ${row.summary.slice(0, 200)}` : `Оценка звонка ${call.id}: делового разговора нет — ${row.summary.slice(0, 200)}`}${url ? `; отчёт: ${url}` : ''}`,
         details: { scorecardId: id, callId: call.id, leadId, managerId: call.managerId, percent: row.percent, score: row.score, maxScore: row.maxScore, leadGrade: row.leadGrade, business: row.business, orderOk: row.orderOk, reportUrl: url, provider: res.provider, model: res.model, attempts: res.attempts, cost, raw: res.raw },
         inputTokens: res.cost.inputTokens,
         outputTokens: res.cost.outputTokens,

@@ -166,6 +166,7 @@ const callsDeps: CallsDeps = {
   accountIds: () => settings.listAccountIds(),
   // Локальные источники общения (Wazzup, диалог агента, вложения писем) — общая сборка с calls-demo (RFD-AI-AGENT-CALLS-DEMO-SOURCES).
   sources: buildLocalSources(db),
+  reportLink: { publicUrl: env.PUBLIC_URL, secret: env.AMO_CLIENT_SECRET },
 };
 
 const sweepDeps: SweepDeps = {

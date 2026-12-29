@@ -35,6 +35,7 @@ export function buildCallsDeps(env: Env): { deps: CallsDeps; settings: SettingsR
     accountIds: () => settings.listAccountIds(),
     // Локальные источники общения — та же сборка, что у воркера (RFD-AI-AGENT-CALLS-DEMO-SOURCES).
     sources: buildLocalSources(db),
+    reportLink: { publicUrl: env.PUBLIC_URL, secret: env.AMO_CLIENT_SECRET },
   };
   return { deps, settings, db, close: () => db.end() };
 }

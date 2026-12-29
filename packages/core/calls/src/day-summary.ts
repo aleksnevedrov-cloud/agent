@@ -7,6 +7,7 @@ import { errorText } from './errors.ts';
 import { CALL_DAY_KIND, CALL_DAY_RUN_KIND, CALL_ERROR_KIND } from './kinds.ts';
 import { amoRaw, type AmoRaw } from './notes.ts';
 import type { CallRow } from './repo.ts';
+import { callReportUrl, formatScorecardBlock, runScorecards } from './scorecard.ts';
 import type { CallTranscript } from './stt.ts';
 import { MAX_ATTEMPTS, onFailure, RETRY_FAILED_AFTER_MS, transcribeCalls } from './transcribe.ts';
 
@@ -82,7 +83,7 @@ export interface Group {
 const pluralRu = (n: number, one: string, few: string, many: string): string => (n % 10 === 1 && n % 100 !== 11 ? one : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? few : many);
 
 /** Текст примечания по формату ТЗ п. 4; звонки не того дня и сокращение ленты — в заголовке. */
-export function formatDayNote(day: string, s: DaySummary, opts: { calls?: Pick<CallRow, 'calledAt'>[]; truncated?: string[]; byContact?: boolean; /** RFD-AI-AGENT-CALL-SCORECARD: проценты оценок звонков по скрипту (в порядке звонков). */ scores?: number[] } = {}): string {
+export function formatDayNote(day: string, s: DaySummary, opts: { calls?: Pick<CallRow, 'calledAt'>[]; truncated?: string[]; byContact?: boolean; /** RFD-AI-AGENT-CALL-SCORECARD-DAYNOTE: строки блока «Оценка по скрипту» (formatScorecardBlock); пусто — блока нет. */ scorecard?: string[] } = {}): string {
   const other = [...new Set((opts.calls ?? []).map((c) => mskDay(c.calledAt)).filter((d) => d !== day))].sort();
   const agreements = s.agreements.map((x) => x.trim()).filter(Boolean);
   const c = s.counts;
@@ -98,7 +99,7 @@ export function formatDayNote(day: string, s: DaySummary, opts: { calls?: Pick<C
     `Договорённости: ${agreements.length ? (agreements.length === 1 ? agreements[0] : agreements.map((x) => `\n— ${x}`).join('')) : 'нет'}`,
     `Следующий шаг: ${s.nextStep.trim() || 'не определён'}`,
     `Оценка менеджера: ${s.managerScore}/10 — ${s.managerComment.trim() || '—'}`,
-    ...(opts.scores?.length ? [`Оценки звонков: ${opts.scores.map((p) => `${p} %`).join(', ')}`] : []),
+    ...(opts.scorecard?.length ? ['', ...opts.scorecard] : []),
   ].join('\n');
 }
 
@@ -286,10 +287,31 @@ export async function analyzeGroup(deps: CallsDeps, accountId: number, g: Group)
     transcripts.set(c.id, roles.size ? { ...t, segments: t.segments.map((seg) => (seg.speaker && roles.has(seg.speaker) ? { ...seg, role: roles.get(seg.speaker) } : seg)) } : t);
   }
   const cost = { llmUsd: res.cost.usd, llmRub: res.cost.usd * llm.usdRubRate, llmInputTokens: res.cost.inputTokens, llmOutputTokens: res.cost.outputTokens, sttRub: g.calls.reduce((n, c) => n + Number((c.cost as { sttRub?: number } | null)?.sttRub ?? 0), 0), sttUsd: g.calls.reduce((n, c) => n + Number((c.cost as { sttUsd?: number } | null)?.sttUsd ?? 0), 0) };
-  // RFD-AI-AGENT-CALL-SCORECARD, п. 1.7: проценты оценок звонков дня по скрипту (если уже посчитаны) — строкой в примечании.
-  const scores = (await deps.scorecards.forCalls(accountId, g.calls.map((c) => c.id)).catch(() => [])).filter((x) => x.business && x.percent !== null).map((x) => x.percent as number);
-  const noteText = business.length ? formatDayNote(g.day, res.summary, { calls: g.calls, truncated: tl.truncated, byContact: g.leadId === null, scores }) : null;
+  const scorecard = await scorecardBlock(deps, accountId, g.calls);
+  const noteText = business.length ? formatDayNote(g.day, res.summary, { calls: g.calls, truncated: tl.truncated, byContact: g.leadId === null, scorecard }) : null;
   return { group: g, summary: res.summary, used: tl.used, business, truncated: tl.truncated, transcripts, noteText, cost, provider: res.provider, model: res.model, attempts: res.attempts, raw: res.raw };
+}
+
+/**
+ * RFD-AI-AGENT-CALL-SCORECARD-DAYNOTE: блок «Оценка по скрипту» для итога дня. Звонки дня без оценки оцениваются здесь же
+ * (п. 3.6: итог не выходит без оценки), уже оценённые берутся из call_scorecards — новых вызовов модели по ним нет (п. 3.9).
+ * Выключатель calls.scorecard.enabled = false — блока нет; сбой оценки по звонку — звонок без строки, итог всё равно выходит.
+ */
+export async function scorecardBlock(deps: CallsDeps, accountId: number, calls: CallRow[]): Promise<string[]> {
+  const all = await deps.settingsFor(accountId);
+  const sc = all.calls.scorecard;
+  if (!sc.enabled || !calls.length) return [];
+  try {
+    const have = new Set((await deps.scorecards.forCalls(accountId, calls.map((c) => c.id))).map((r) => r.callId));
+    const missing = calls.filter((c) => !have.has(c.id) && c.durationSec >= all.calls.minDurationSec).map((c) => c.id);
+    if (missing.length) await runScorecards(deps, accountId, { ids: missing, limit: missing.length, ...(deps.reportLink ?? {}) });
+    const rows = await deps.scorecards.forCalls(accountId, calls.map((c) => c.id));
+    const link = deps.reportLink;
+    return formatScorecardBlock(rows, calls, sc, (callId) => (link ? callReportUrl(link.publicUrl, link.secret, accountId, callId) : null));
+  } catch (err) {
+    await deps.journal.add({ accountId, kind: CALL_ERROR_KIND, summary: `Итог дня: блок «Оценка по скрипту» не собран — ${errorText(err)}`, details: { callIds: calls.map((c) => c.id) } }).catch(() => undefined);
+    return [];
+  }
 }
 
 /** Сохранить итог: роли в расшифровки, строка в call_day_summaries, примечание в amo, статусы звонков, журнал. */
@@ -326,7 +348,7 @@ export async function persistGroup(deps: CallsDeps, accountId: number, s: CallsS
 }
 
 /** Собрать ленту группы: звонки + источники дня (для сделок), без уже учтённых в итогах этого дня. */
-export async function fillGroupItems(deps: CallsDeps, accountId: number, s: CallsSettings, amo: AmoRaw, client: AmoApiClient, g: Group, since: Date, until: Date): Promise<string[]> {
+export async function fillGroupItems(deps: CallsDeps, accountId: number, s: CallsSettings, amo: AmoRaw, client: AmoApiClient, g: Group, since: Date, until: Date, o: { /** Пересборка текста за прошлый день (calls-demo --rebuild): уже вошедшее в итоги не отсеивать. */ includeSummarized?: boolean } = {}): Promise<string[]> {
   const warnings: string[] = [];
   let items: TimelineItem[];
   // Лента по всем источникам — для группы «сделка за день», когда окно until заканчивается в этот день: у итога дня until = сейчас,
@@ -339,7 +361,7 @@ export async function fillGroupItems(deps: CallsDeps, accountId: number, s: Call
   } else {
     items = g.calls.map(callItem);
   }
-  const done = await deps.days.summarizedItemIds(accountId, { leadId: g.leadId, contactId: g.contactId }, g.day);
+  const done = o.includeSummarized ? new Set<string>() : await deps.days.summarizedItemIds(accountId, { leadId: g.leadId, contactId: g.contactId }, g.day);
   g.items = items.filter((i) => !done.has(i.id));
   // Звонки, уже вошедшие в итог, в calls не остаются (day_summary_id), но лента могла подтянуть их из прошлых итогов — не считаем.
   g.calls = g.calls.filter((c) => !done.has(`call:${c.id}`));
