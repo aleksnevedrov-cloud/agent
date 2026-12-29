@@ -309,14 +309,15 @@ export function cleanReason(text: string, title: string): string {
   const label = /^([^:—–.]{2,60}?)\s*[:—–]\s+/.exec(t);
   if (label) {
     const lw = words(label[1] ?? '');
-    if (lw.length && lw.filter((w) => titleWords.has(w)).length / lw.length >= 0.5) t = t.slice(label[0].length);
+    if (lw.length && lw.filter((w) => titleWords.has(w)).length / lw.length >= 0.5) t = t.slice(label[0].length).replace(/^\([^)]{0,80}\)\s*/, '');
   } else {
     const short = shortStepTitle(title).toLowerCase();
     const first = short.split(/[\s,]+/)[0] ?? '';
     for (const prefix of [short, first]) {
       const next = t.charAt(prefix.length);
       if (prefix.length >= 3 && t.toLowerCase().startsWith(prefix) && (!next || /[\s:,.—–-]/.test(next))) {
-        const rest = t.slice(prefix.length).replace(/^[\s:,.—–-]+/, '').replace(/^(клиента|разговора|беседы)(\s+|$)/i, '').trim();
+        // После названия шага — отбросить уточнение в скобках («Программирование разговора (план беседы) не озвучено»).
+        const rest = t.slice(prefix.length).replace(/^[\s:,.—–-]+/, '').replace(/^\([^)]{0,80}\)\s*/, '').replace(/^(клиента|разговора|беседы)(\s+|$)/i, '').trim();
         if (rest.length >= 4) t = rest;
         break;
       }

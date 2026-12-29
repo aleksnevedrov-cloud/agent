@@ -64,11 +64,42 @@ export interface DayAnalyzeResult {
   model: string;
   attempts: number;
   raw: string;
+  /** RFD-AI-AGENT-CALL-SCORECARD-STEPS, п. 8.1: id из sourceIds, которых нет в ленте, — отброшены (в журнал), итог не падает. */
+  unknownSourceIds: string[];
+}
+
+/**
+ * sourceIds от модели к виду ленты: модель иногда возвращает id в квадратных скобках, как подписано в ленте («[call:7763]»),
+ * или голый номер («7763») — приводим к известному id; неизвестные возвращаются отдельно.
+ */
+export function normalizeSourceIds(raw: string[], knownIds: Set<string>): { ids: string[]; unknown: string[] } {
+  const ids: string[] = [];
+  const unknown: string[] = [];
+  const seen = new Set<string>();
+  // Голый номер → id ленты; при совпадении номеров у разных источников предпочтение звонку.
+  const byNumber = new Map<string, string>();
+  for (const k of knownIds) {
+    const n = k.slice(k.indexOf(':') + 1);
+    if (n && (!byNumber.has(n) || k.startsWith('call:'))) byNumber.set(n, k);
+  }
+  for (const r of raw) {
+    let id = String(r).replace(/\s+/g, '').replace(/^\[+|\]+$/g, '');
+    if (!knownIds.has(id) && /^\d+$/.test(id)) id = byNumber.get(id) ?? id;
+    if (!knownIds.has(id)) {
+      unknown.push(String(r));
+      continue;
+    }
+    if (!seen.has(id)) {
+      seen.add(id);
+      ids.push(id);
+    }
+  }
+  return { ids, unknown };
 }
 
 export class DaySummaryInvalidError extends Error {}
 
-function tryParse(raw: string, knownIds: Set<string>): { ok: true; data: DaySummary } | { ok: false; error: string } {
+function tryParse(raw: string, knownIds: Set<string>): { ok: true; data: DaySummary; unknown: string[] } | { ok: false; error: string } {
   let json: unknown;
   try {
     json = JSON.parse(raw);
@@ -86,9 +117,10 @@ function tryParse(raw: string, knownIds: Set<string>): { ok: true; data: DaySumm
     const issue = p.error.issues[0];
     return { ok: false, error: `не соответствует схеме: ${issue?.path?.length ? `${issue.path.join('.')}: ` : ''}${issue?.message ?? ''}` };
   }
-  const unknown = p.data.sourceIds.filter((id) => !knownIds.has(id));
-  if (unknown.length) return { ok: false, error: `в sourceIds неизвестные id записей: ${unknown.slice(0, 5).join(', ')}` };
-  return { ok: true, data: p.data };
+  const norm = normalizeSourceIds(p.data.sourceIds, knownIds);
+  // Все id неизвестны при непустом списке — ответ не о той ленте, просим повторить; часть неизвестна — отбрасываем, итог строится.
+  if (p.data.sourceIds.length && !norm.ids.length) return { ok: false, error: `в sourceIds неизвестные id записей: ${norm.unknown.slice(0, 5).join(', ')}` };
+  return { ok: true, data: { ...p.data, sourceIds: norm.ids }, unknown: norm.unknown };
 }
 
 /**
@@ -122,7 +154,7 @@ export async function analyzeDay(llm: LlmGateway, route: ChatRoute, input: { tim
     const v = tryParse(lastRaw, known);
     if (v.ok) {
       const summary: DaySummary = { ...v.data, counts: { calls: c.calls, messages: c.messages, emails: c.emails, notes: c.notes }, totalCallDuration: c.totalCallDuration };
-      return { summary, cost, provider: res.provider, model: res.model, attempts: attempt, raw: lastRaw.slice(0, 4096) };
+      return { summary, cost, provider: res.provider, model: res.model, attempts: attempt, raw: lastRaw.slice(0, 4096), unknownSourceIds: v.unknown };
     }
     lastError = v.error;
   }

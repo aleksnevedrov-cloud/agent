@@ -279,6 +279,7 @@ export async function analyzeGroup(deps: CallsDeps, accountId: number, g: Group)
   const tl = timelineText(g.items);
   const counts = countTimeline(tl.used);
   const res = await analyzeDay(llm.llm, llm.route, { timeline: tl.text, ids: tl.used.map((i) => i.id), counts, dateLabel: dayLabel(g.day), truncated: tl.truncated, pricing: llm.pricing });
+  if (res.unknownSourceIds.length) await deps.journal.add({ accountId, ...(g.leadId !== null ? { leadId: g.leadId } : {}), kind: CALL_ERROR_KIND, summary: `Итог дня за ${dayLabel(g.day)}: модель вернула неизвестные id записей (${res.unknownSourceIds.slice(0, 5).join(', ')}) — отброшены, итог построен`, details: { day: g.day, leadId: g.leadId, unknownSourceIds: res.unknownSourceIds } }).catch(() => undefined);
   const business = tl.used.filter((i) => res.summary.sourceIds.includes(i.id));
   const transcripts = new Map<number, CallTranscript>();
   for (const c of g.calls) {
