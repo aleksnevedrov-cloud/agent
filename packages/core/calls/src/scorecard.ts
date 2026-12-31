@@ -350,40 +350,55 @@ export function amoSafeText(text: string): string {
 }
 
 /**
- * RFD-AI-AGENT-CALL-SCORECARD-DAYNOTE / -STEPS: блок «Оценка по скрипту» в конце итога дня — по каждому деловому звонку дня:
- * заголовок с процентом (🔴 / 🟡 / 🟢 по порогам) и лидом, разбор по всем шагам скрипта в порядке настроек (🟢 2, 🟡 1, 🔴 0,
- * ⚪ не оценивался) с короткой причиной до 120 знаков из сохранённого обоснования, «Что упустили», ссылка на полный отчёт.
- * Между звонками пустая строка. Не деловые, без оценки и короче минимума — не выводятся; нет ни одного — пустой список.
- * Новых вызовов модели нет: всё из call_scorecards.
+ * RFD-AI-AGENT-CALL-SCORECARD-STEPS, раздел 10: одна общая оценка за день (кодом из call_scorecards, без вызовов модели).
+ * Заголовок: «Оценка за день — N звонков (м:сс): X из Y = Z % <значок> [ниже порога|хорошо], лид: …»; при одном деловом
+ * звонке — «Оценка — звонок ЧЧ:ММ (м:сс): …». Балл шага за день — лучший среди деловых звонков дня (причина — short того
+ * звонка, при равенстве — последнего); ⚪ — если шаг не оценён ни в одном; процент = сумма / (2 × оценённых шагов); лид — из
+ * последнего делового звонка; «Что упустили» — шаги с 0; «Полный отчёт» — ссылки на все звонки дня с временем.
+ * Не деловые, без оценки и короче минимума — не участвуют; нет ни одного — пустой список (блока нет).
  */
 export function formatScorecardBlock(rows: ScorecardRow[], calls: Pick<CallRow, 'id' | 'calledAt' | 'durationSec'>[], s: ScorecardSettings, link: (callId: number) => string | null): string[] {
   const byCall = new Map(calls.map((c) => [c.id, c]));
-  const lines: string[] = [];
-  for (const r of [...rows].sort((a, b) => a.calledAt.getTime() - b.calledAt.getTime() || a.callId - b.callId)) {
-    if (!r.business || r.percent === null) continue;
-    if (lines.length) lines.push('');
-    const call = byCall.get(r.callId);
-    const at = r.calledAt.toLocaleTimeString('ru-RU', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit' });
-    const mark = r.percent < s.lowThresholdPct ? ' ниже порога' : r.percent >= s.goodThresholdPct ? ' хорошо' : '';
-    const grade = r.leadGrade === null ? '' : `, лид: ${r.leadGradeLabel ?? r.leadGrade} (${r.leadGrade}/${Math.max(1, s.leadGrades.length - 1)})`;
-    lines.push(`Оценка по скрипту — звонок ${at}${call ? ` (${mmss(call.durationSec)})` : ''}: ${r.score} из ${r.maxScore} = ${r.percent} % ${pctIcon(r.percent, s)}${mark}${grade}`);
-    for (const st of [...r.steps].sort((a, b) => a.n - b.n)) {
-      const icon = STEP_ICON[String(st.score) as keyof typeof STEP_ICON] ?? '⚪';
-      const base = st.short?.trim() ? st.short : cleanReason(st.score === null ? (st.reason ?? '') : st.evidence, st.title);
-      // «не оценивался: не оценивался» — если причина сама начинается с этих слов, не дублируем.
-      // Раздел 9.2: «не оценивался: не оценивается, …» — начало «не оценивается/не оценивался» у причины убираем.
-      const why = st.score === null ? base.replace(/^(?:шаг\s+)?не оценива(?:ется|лся|лась|лись|ются)[\s:,—–-]*/i, '').trim() : base;
-      const reason = st.score === null ? `не оценивался${why ? `: ${shortReason(why)}` : ''}` : shortReason(base) || (st.score === 2 ? 'выполнен' : st.score === 1 ? 'частично' : 'не выполнен');
-      lines.push(`${icon} ${st.n}. ${capital(shortStepTitle(st.title))} — ${reason}`);
-    }
-    const zero = r.steps.filter((st) => st.score === 0).map((st) => shortStepTitle(st.title));
-    const missed = zero.length ? cut(zero.join(', '), 200) : r.missed.trim() ? cut(r.missed.trim().replace(/\s+/g, ' '), 200) : 'нет';
-    lines.push(`Что упустили: ${missed}`);
-    const url = link(r.callId);
-    if (url) lines.push(`Полный отчёт: ${url}`);
+  const biz = [...rows].filter((r) => r.business && r.percent !== null).sort((a, b) => a.calledAt.getTime() - b.calledAt.getTime() || a.callId - b.callId);
+  if (!biz.length) return [];
+  const hhmm = (d: Date) => d.toLocaleTimeString('ru-RU', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit' });
+  const last = biz[biz.length - 1] as ScorecardRow;
+  // Сведение шагов: по номеру — лучший балл; при равенстве берётся более поздний звонок (biz отсортирован по времени).
+  const best = new Map<number, ScorecardStep>();
+  for (const r of biz) for (const st of r.steps) {
+    const cur = best.get(st.n);
+    if (!cur || (st.score ?? -1) >= (cur.score ?? -1)) best.set(st.n, st);
   }
+  const steps = [...best.values()].sort((a, b) => a.n - b.n);
+  const rated = steps.filter((st) => st.score !== null);
+  const score = rated.reduce((sum, st) => sum + (st.score ?? 0), 0);
+  const maxScore = rated.length * 2;
+  const percent = maxScore ? Math.round((score / maxScore) * 100) : 0;
+  const mark = percent < s.lowThresholdPct ? ' ниже порога' : percent >= s.goodThresholdPct ? ' хорошо' : '';
+  const grade = last.leadGrade === null ? '' : `, лид: ${last.leadGradeLabel ?? last.leadGrade} (${last.leadGrade}/${Math.max(1, s.leadGrades.length - 1)})`;
+  const total = biz.reduce((sum, r) => sum + (byCall.get(r.callId)?.durationSec ?? 0), 0);
+  const head = biz.length === 1
+    ? `Оценка — звонок ${hhmm(last.calledAt)}${byCall.has(last.callId) ? ` (${mmss(total)})` : ''}`
+    : `Оценка за день — ${biz.length} ${pluralCalls(biz.length)} (${mmss(total)})`;
+  const lines: string[] = [`${head}: ${score} из ${maxScore} = ${percent} % ${pctIcon(percent, s)}${mark}${grade}`];
+  for (const st of steps) {
+    const icon = STEP_ICON[String(st.score) as keyof typeof STEP_ICON] ?? '⚪';
+    const base = st.short?.trim() ? st.short : cleanReason(st.score === null ? (st.reason ?? '') : st.evidence, st.title);
+    // Раздел 9.2: «не оценивался: не оценивается, …» — начало «не оценивается/не оценивался» у причины убираем.
+    const why = st.score === null ? base.replace(/^(?:шаг\s+)?не оценива(?:ется|лся|лась|лись|ются)[\s:,—–-]*/i, '').trim() : base;
+    const reason = st.score === null ? `не оценивался${why ? `: ${shortReason(why)}` : ''}` : shortReason(base) || (st.score === 2 ? 'выполнен' : st.score === 1 ? 'частично' : 'не выполнен');
+    lines.push(`${icon} ${st.n}. ${capital(shortStepTitle(st.title))} — ${reason}`);
+  }
+  const zero = steps.filter((st) => st.score === 0).map((st) => shortStepTitle(st.title));
+  const missed = zero.length ? cut(zero.join(', '), 200) : last.missed.trim() ? cut(last.missed.trim().replace(/\s+/g, ' '), 200) : 'нет';
+  lines.push(`Что упустили: ${missed}`);
+  const urls = biz.map((r) => ({ at: hhmm(r.calledAt), url: link(r.callId) })).filter((x): x is { at: string; url: string } => Boolean(x.url));
+  if (urls.length === 1) lines.push(`Полный отчёт: ${urls[0]?.url}`);
+  else if (urls.length) lines.push(`Полный отчёт: ${urls.map((x) => `${x.at} — ${x.url}`).join(', ')}`);
   return lines;
 }
+
+const pluralCalls = (n: number): string => (n % 10 === 1 && n % 100 !== 11 ? 'звонок' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? 'звонка' : 'звонков');
 
 // ---------- Задание воркера ----------
 
