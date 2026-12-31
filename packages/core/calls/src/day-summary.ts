@@ -98,8 +98,9 @@ export function formatDayNote(day: string, s: DaySummary, opts: { calls?: Pick<C
     `Итог: ${s.summary.trim() || '—'}`,
     `Договорённости: ${agreements.length ? (agreements.length === 1 ? agreements[0] : agreements.map((x) => `\n— ${x}`).join('')) : 'нет'}`,
     `Следующий шаг: ${s.nextStep.trim() || 'не определён'}`,
-    `Оценка менеджера: ${s.managerScore}/10 — ${s.managerComment.trim() || '—'}`,
-    ...(opts.scorecard?.length ? ['', ...opts.scorecard] : []),
+    // RFD-AI-AGENT-CALL-SCORECARD-ONE, раздел 11: строки «Оценка менеджера» в примечании нет (managerScore в базе остаётся),
+    // блок оценки — сразу после «Следующий шаг».
+    ...(opts.scorecard ?? []),
   ].join('\n'));
 }
 

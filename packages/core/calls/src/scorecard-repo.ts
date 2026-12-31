@@ -20,20 +20,27 @@ export interface ScorecardStep {
   short?: string | null;
 }
 
-export interface ClientPoint {
-  /** Выяснено ли в разговоре. */
-  found: boolean;
-  score: 0 | 1 | 2;
-  quote: string;
+/** Действие клиента (раздел 12): замер, визит в салон, прислал размеры, оформил заказ; none — ничего. */
+export type ClientAction = 'none' | 'measure' | 'visit' | 'sizes' | 'order';
+
+/**
+ * RFD-AI-AGENT-CALL-SCORECARD-ONE, раздел 12: что о клиенте выяснено в разговоре (BANT + действие). Модель только отмечает
+ * факты; балл клиента (0–4) считает код — gradeOfCriteria. Хранится в call_scorecards.client; у оценок до этой правки там
+ * старый блок из пяти пунктов — он читается как null.
+ */
+export interface ScorecardClient {
+  need: boolean;
+  budget: boolean;
+  term: boolean;
+  decider: boolean;
+  action: ClientAction;
+  /** Нецелевой: не наш товар, регион, спам, ошиблись номером и т. п. */
+  nonTarget: boolean;
+  /** Одной фразой, что именно выяснено (без личных данных). */
+  note: string;
 }
 
-export interface ScorecardClient {
-  money: ClientPoint;
-  term: ClientPoint;
-  need: ClientPoint;
-  interest: ClientPoint;
-  readiness: ClientPoint;
-}
+export const isScorecardClient = (x: unknown): x is ScorecardClient => typeof x === 'object' && x !== null && typeof (x as ScorecardClient).need === 'boolean' && typeof (x as ScorecardClient).nonTarget === 'boolean';
 
 export interface ScorecardNextStep {
   planned: boolean;
@@ -84,7 +91,7 @@ function mapRow(r: Record<string, unknown>): ScorecardRow {
     maxScore: num(r.max_score),
     percent: num(r.percent),
     orderOk: r.order_ok === null || r.order_ok === undefined ? null : Boolean(r.order_ok),
-    client: (r.client as ScorecardClient | null) ?? null,
+    client: isScorecardClient(r.client) ? r.client : null,
     leadGrade: num(r.lead_grade),
     leadGradeLabel: (r.lead_grade_label as string | null) ?? null,
     summary: String(r.summary ?? ''),

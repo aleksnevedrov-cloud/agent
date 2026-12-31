@@ -20,7 +20,7 @@ describe('GET /calls/:id/report', () => {
     const t = signCallReport(CLIENT_SECRET, ACC, 5);
     expect((await ctx.app.inject({ url: `/calls/5/report?a=${ACC}&t=${t}` })).statusCode).toBe(404);
     const [callId] = await ctx.deps.calls.insertNew(ACC, [{ noteId: 1, entity: 'lead', entityId: 777, direction: 'out', link: 'https://x/y.mp3', recordKey: 'k1', phone: '79990000000', durationSec: 120, callStatus: 4, calledAt: new Date('2026-12-28T09:00:00Z'), noteUpdatedAt: new Date(), managerId: 5, leadId: 777 }], 'async');
-    await ctx.deps.scorecards.insert({ accountId: ACC, callId: callId as number, leadId: 777, managerId: 5, calledAt: new Date('2026-12-28T09:00:00Z'), business: true, steps: [{ n: 1, title: 'Приветствие', score: 2, evidence: 'Компания РФ-Двери <b>', reason: null }, { n: 2, title: 'Бюджет', score: 0, evidence: '', reason: null }], score: 2, maxScore: 4, percent: 50, orderOk: true, client: { money: { found: false, score: 0, quote: '' }, term: { found: true, score: 2, quote: 'к январю' }, need: { found: true, score: 2, quote: 'три двери' }, interest: { found: true, score: 1, quote: '' }, readiness: { found: false, score: 0, quote: '' } }, leadGrade: 3, leadGradeLabel: 'Отложенный', summary: 'Суть.', strengths: 'Сильное.', missed: 'Упущено.', nextStep: { planned: false, date: null, text: '' }, provider: 'openai', model: 'gpt-5.2', cost: null });
+    await ctx.deps.scorecards.insert({ accountId: ACC, callId: callId as number, leadId: 777, managerId: 5, calledAt: new Date('2026-12-28T09:00:00Z'), business: true, steps: [{ n: 1, title: 'Приветствие', score: 2, evidence: 'Компания РФ-Двери <b>', reason: null }, { n: 2, title: 'Бюджет', score: 0, evidence: '', reason: null }], score: 2, maxScore: 4, percent: 50, orderOk: true, client: { need: true, budget: false, term: true, decider: false, action: 'none', nonTarget: false, note: 'три двери к январю' }, leadGrade: 3, leadGradeLabel: 'Отложенный', summary: 'Суть.', strengths: 'Сильное.', missed: 'Упущено.', nextStep: { planned: false, date: null, text: '' }, provider: 'openai', model: 'gpt-5.2', cost: null });
     const ok = await ctx.app.inject({ url: `/calls/${callId}/report?a=${ACC}&t=${signCallReport(CLIENT_SECRET, ACC, callId as number)}` });
     expect(ok.statusCode).toBe(200);
     expect(ok.headers['content-type']).toContain('text/html');
@@ -31,6 +31,7 @@ describe('GET /calls/:id/report', () => {
     expect(ok.body).not.toContain('<script');
     const txt = await ctx.app.inject({ url: `/calls/${callId}/report?a=${ACC}&t=${signCallReport(CLIENT_SECRET, ACC, callId as number)}`, headers: { accept: 'text/plain' } });
     expect(txt.headers['content-type']).toContain('text/plain');
-    expect(txt.body).toContain('Оценка лида: 3 — Отложенный');
+    expect(txt.body).toContain('Оценка клиента: 3 — Отложенный');
+    expect(txt.body).toContain('— Срок: да');
   });
 });
