@@ -12,6 +12,7 @@ import { amoRaw, fetchEntityCallNotes, leadContactIds, parseCallNote, type AmoCa
 import { analyzeRefusal, type RefusalAnalysis } from './refusal-analyze.ts';
 import { reuseDaySummaries } from './refusal-reuse.ts';
 import type { CallRow, RefusalRow } from './repo.ts';
+import { amoSafeText } from './scorecard.ts';
 import type { CallStt, CallTranscript, SttProviderName } from './stt.ts';
 import { transcribeCalls } from './transcribe.ts';
 
@@ -415,7 +416,7 @@ export async function findAdminTask(amo: AmoRaw, leadId: number, changedAt: Date
 /** Записать результат: роли в расшифровки, примечание в сделку, строки в задачу администратора, строка refusal_analyses, журнал. */
 export async function persistRefusal(deps: CallsDeps, accountId: number, s: RefusalSettings, amo: AmoRaw, rowId: number, a: RefusalAnalysisResult, opts: { /** Дописать в задачу даже если уже дописывали (пересчёт по команде). */ forceTask?: boolean } = {}): Promise<{ noteId: number; taskId: number | null; taskUpdated: boolean }> {
   for (const [id, t] of a.transcripts) await deps.calls.setTranscript(id, t, 'transcribed');
-  const posted = await amo.post<{ _embedded?: { notes?: { id: number }[] } }>(`/api/v4/leads/${a.leadId}/notes`, [{ note_type: 'common', params: { text: a.noteText } }]);
+  const posted = await amo.post<{ _embedded?: { notes?: { id: number }[] } }>(`/api/v4/leads/${a.leadId}/notes`, [{ note_type: 'common', params: { text: amoSafeText(a.noteText) } }]);
   const noteId = posted?._embedded?.notes?.[0]?.id ?? 0;
   if (!noteId) throw new Error(`amo не вернул id примечания (сделка ${a.leadId})`);
   let taskId: number | null = null;

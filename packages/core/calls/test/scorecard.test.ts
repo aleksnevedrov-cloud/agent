@@ -8,7 +8,7 @@ import { AccountsRepo, JournalRepo, SettingsRepo, widgetSettingsSchema, type Db 
 import type { LlmGateway, RoutedResponse } from '@core/llm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { freshDb } from '../../db/test/setup.ts';
-import { CALL_ERROR_KIND, CALL_SCORE_KIND, fillGroupItems, formatDayNote, formatScorecardBlock, formatScorecardText, mskDayStart, cleanReason, renderScorecardHtml, runDaySummary, runScorecards, scorecardBlock, scoreSteps, shortReason, shortStepTitle, signCallReport, transcriptForModel, verifyCallReport, type AmoRaw, type CallsDeps, type CallTranscript, type Group, type ScorecardRow, type ScorecardStep } from '../src/index.ts';
+import { amoSafeText, CALL_ERROR_KIND, CALL_SCORE_KIND, fillGroupItems, formatDayNote, formatScorecardBlock, formatScorecardText, mskDayStart, cleanReason, renderScorecardHtml, runDaySummary, runScorecards, scorecardBlock, scoreSteps, shortReason, shortStepTitle, signCallReport, transcriptForModel, verifyCallReport, type AmoRaw, type CallsDeps, type CallTranscript, type Group, type ScorecardRow, type ScorecardStep } from '../src/index.ts';
 import { depsOf } from './helpers.ts';
 
 const ACC = 1;
@@ -189,7 +189,7 @@ describe('оценка звонков по скрипту (БД розницы, 
     expect(errs.find((e) => e.summary.includes(`Оценка звонка ${bad} не выполнена`))?.summary).toContain('не принят дважды');
   });
 
-  it('блок «Оценка по скрипту» (чистая функция, STEPS): значки шагов 🟢/🟡/🔴/⚪ и процента 🔴/🟡/🟢, короткие названия и причины ≤ 120 знаков, два звонка через пустую строку', () => {
+  it('блок «Оценка по скрипту» (чистая функция, STEPS): значки шагов ✅/⚠️/❌/⚪ и процента ❌/⚠️/✅, короткие названия и причины ≤ 120 знаков, два звонка через пустую строку', () => {
     const sc = widgetSettingsSchema.parse({}).calls.scorecard;
     const at = new Date('2026-12-28T13:06:00Z'); // 16:06 МСК
     const steps = (zeros: number[], halves: number[] = []): ScorecardStep[] => sc.steps.map((title, i) => ({ n: i + 1, title, score: i + 1 === 9 ? null : zeros.includes(i + 1) ? 0 : halves.includes(i + 1) ? 1 : 2, evidence: i + 1 === 9 ? '' : zeros.includes(i + 1) ? 'не обсуждался' : halves.includes(i + 1) ? 'назвал компанию и себя, повод разговора не прозвучал' : 'выполнил', reason: i + 1 === 9 ? 'возражений не было' : null }));
@@ -198,25 +198,25 @@ describe('оценка звонков по скрипту (БД розницы, 
     const low = row({ steps: steps([2, 4, 5, 6, 7, 8, 10], [1, 3]), score: 2, maxScore: 18, percent: 11 });
     const lines = formatScorecardBlock([low, row({ id: 2, callId: 7764, business: false, percent: null })], calls, sc, (id) => `https://ai.rf-dveri.ru/calls/${id}/report?a=1&t=sig`);
     expect(lines).toEqual([
-      'Оценка по скрипту — звонок 16:06 (0:46): 2 из 18 = 11 % 🔴 ниже порога, лид: Холодный (2/4)',
-      '🟡 1. Приветствие — назвал компанию и себя, повод разговора не прозвучал',
-      '🔴 2. Программирование разговора — не обсуждался',
-      '🟡 3. Выявление потребности — назвал компанию и себя, повод разговора не прозвучал',
-      '🔴 4. Объект и ситуация — не обсуждался',
-      '🔴 5. Бюджет — не обсуждался',
-      '🔴 6. Сроки — не обсуждался',
-      '🔴 7. Замер, доставка, монтаж — не обсуждался',
-      '🔴 8. Презентация с опорой на потребность клиента — не обсуждался',
+      'Оценка по скрипту — звонок 16:06 (0:46): 2 из 18 = 11 % ❌ ниже порога, лид: Холодный (2/4)',
+      '⚠️ 1. Приветствие — назвал компанию и себя, повод разговора не прозвучал',
+      '❌ 2. Программирование разговора — не обсуждался',
+      '⚠️ 3. Выявление потребности — назвал компанию и себя, повод разговора не прозвучал',
+      '❌ 4. Объект и ситуация — не обсуждался',
+      '❌ 5. Бюджет — не обсуждался',
+      '❌ 6. Сроки — не обсуждался',
+      '❌ 7. Замер, доставка, монтаж — не обсуждался',
+      '❌ 8. Презентация с опорой на потребность клиента — не обсуждался',
       '⚪ 9. Работа с возражениями — не оценивался: возражений не было',
-      '🔴 10. Следующий шаг с конкретной датой — не обсуждался',
+      '❌ 10. Следующий шаг с конкретной датой — не обсуждался',
       'Что упустили: программирование разговора, объект и ситуация, бюджет, сроки, замер, доставка, монтаж, презентация с опорой на потребность клиента, следующий шаг с конкретной датой',
       'Полный отчёт: https://ai.rf-dveri.ru/calls/7763/report?a=1&t=sig',
     ]);
-    // Процент между порогами — 🟡 без текста; от порога «хорошо» — 🟢 хорошо; шаг 2 — 🟢.
+    // Процент между порогами — ⚠️ без текста; от порога «хорошо» — ✅ хорошо; шаг 2 — ✅.
     const mid = formatScorecardBlock([row({ percent: 75, score: 15, maxScore: 20 })], calls, sc, () => null);
-    expect(mid[0]).toBe('Оценка по скрипту — звонок 16:06 (0:46): 15 из 20 = 75 % 🟡, лид: Холодный (2/4)');
-    expect(mid[1]).toBe('🟢 1. Приветствие — выполнил');
-    expect(formatScorecardBlock([row({ percent: 85, score: 17, maxScore: 20 })], calls, sc, () => null)[0]).toBe('Оценка по скрипту — звонок 16:06 (0:46): 17 из 20 = 85 % 🟢 хорошо, лид: Холодный (2/4)');
+    expect(mid[0]).toBe('Оценка по скрипту — звонок 16:06 (0:46): 15 из 20 = 75 % ⚠️, лид: Холодный (2/4)');
+    expect(mid[1]).toBe('✅ 1. Приветствие — выполнил');
+    expect(formatScorecardBlock([row({ percent: 85, score: 17, maxScore: 20 })], calls, sc, () => null)[0]).toBe('Оценка по скрипту — звонок 16:06 (0:46): 17 из 20 = 85 % ✅ хорошо, лид: Холодный (2/4)');
     expect(mid.at(-1)).toBe('Что упустили: Не спросил бюджет и сроки'); // без ссылки — без строки «Полный отчёт»
     // Длинное обоснование — ≤ 120 знаков, слово не обрывается.
     const long = 'Менеджер представился и назвал компанию РФ-Двери, затем долго перечислял акции месяца, спросил про проём только в самом конце разговора после напоминания клиента';
@@ -243,20 +243,24 @@ describe('оценка звонков по скрипту (БД розницы, 
     // П. 8.2: скобка после названия шага.
     expect(cleanReason('Программирование разговора (план беседы) не озвучено', 'Программирование разговора: озвучил план беседы')).toBe('не озвучено');
     expect(cleanReason('Программирование разговора: (план беседы) не озвучено', 'Программирование разговора: озвучил план беседы')).toBe('не озвучено');
+    // Раздел 9.2: начало «не оценивается, …» у причины убирается.
+    expect(formatScorecardBlock([row({ steps: [{ n: 1, title: sc.steps[8]!, score: null, evidence: '', reason: 'не оценивался', short: 'не оценивается, явных возражений не было' }], score: 0, maxScore: 0, percent: 0 })], calls, sc, () => null)[1]).toBe('⚪ 1. Работа с возражениями — не оценивался: явных возражений не было');
+    // Раздел 9.1.3: в тексте примечания нет символов вне основной плоскости; старые значки заменяются, прочие убираются.
+    expect(amoSafeText('🟢 1. Шаг — ок 🚀\n17 % 🔴 ниже порога')).toBe('✅ 1. Шаг — ок\n17 % ❌ ниже порога');
     const nullRow = row({ steps: [{ n: 1, title: sc.steps[8]!, score: null, evidence: '', reason: 'не оценивался', short: 'не оценивался: возражений не было' }], score: 0, maxScore: 0, percent: 0 });
     expect(formatScorecardBlock([nullRow], calls, sc, () => null)[1]).toBe('⚪ 1. Работа с возражениями — не оценивался: возражений не было');
     expect(formatScorecardBlock([row({ steps: [{ n: 1, title: sc.steps[8]!, score: null, evidence: '', reason: 'не оценивался' }], score: 0, maxScore: 0, percent: 0 })], calls, sc, () => null)[1]).toBe('⚪ 1. Работа с возражениями — не оценивался');
     const oldRow = row({ steps: [{ n: 1, title: sc.steps[0]!, score: 0, evidence: 'Бюджет клиента не обсуждался «ну сколько вы готовы потратить»', reason: null }], score: 0, maxScore: 2, percent: 0 });
-    expect(formatScorecardBlock([oldRow], calls, sc, () => null)[1]).toBe('🔴 1. Приветствие — бюджет клиента не обсуждался');
+    expect(formatScorecardBlock([oldRow], calls, sc, () => null)[1]).toBe('❌ 1. Приветствие — бюджет клиента не обсуждался');
     // Два деловых звонка — два блока через пустую строку; не деловой пропущен.
     const two = formatScorecardBlock([low, row({ id: 3, callId: 7764, calledAt: calls[1]!.calledAt, percent: 85, score: 17, maxScore: 20 }), row({ id: 2, callId: 7765, business: false, percent: null })], calls, sc, () => null);
     expect(two.filter((l) => l === '')).toHaveLength(1);
     expect(two.indexOf('')).toBe(low.steps.length + 2); // заголовок + 10 шагов + «Что упустили», затем пустая строка
-    expect(two[two.indexOf('') + 1]).toContain('звонок 16:16 (1:30): 17 из 20 = 85 % 🟢 хорошо');
+    expect(two[two.indexOf('') + 1]).toContain('звонок 16:16 (1:30): 17 из 20 = 85 % ✅ хорошо');
     expect(formatScorecardBlock([row({ id: 2, callId: 7764, business: false, percent: null })], calls, sc, () => null)).toEqual([]);
     expect(shortStepTitle('Выявление потребности: какие двери (межкомнатные / входные), количество')).toBe('выявление потребности');
     const note = formatDayNote('2026-12-28', { summary: 'x', agreements: [], nextStep: '', managerScore: 7, managerComment: '', counts: { calls: 1, messages: 0, emails: 0, notes: 0 }, totalCallDuration: 46, sourceIds: [], speakers: [] }, { scorecard: lines });
-    expect(note).toContain('Оценка менеджера: 7/10 — —\n\nОценка по скрипту — звонок 16:06 (0:46): 2 из 18 = 11 % 🔴 ниже порога');
+    expect(note).toContain('Оценка менеджера: 7/10 — —\n\nОценка по скрипту — звонок 16:06 (0:46): 2 из 18 = 11 % ❌ ниже порога');
     expect(formatDayNote('2026-12-28', { summary: 'x', agreements: [], nextStep: '', managerScore: 7, managerComment: '', counts: { calls: 1, messages: 0, emails: 0, notes: 0 }, totalCallDuration: 46, sourceIds: [], speakers: [] }, { scorecard: [] })).toMatch(/Оценка менеджера: 7\/10 — —$/);
   });
 
@@ -287,16 +291,17 @@ describe('оценка звонков по скрипту (БД розницы, 
     const block = note.split('Оценка менеджера: 8/10 — Хорошо.\n\n')[1] ?? '';
     const heads = block.split('\n').filter((l) => l.startsWith('Оценка по скрипту — звонок '));
     expect(heads).toHaveLength(3);
-    for (const h of heads) expect(h).toMatch(/^Оценка по скрипту — звонок \d{2}:\d{2} \(3:05\): 12 из 18 = 67 % 🔴 ниже порога, лид: Квалифицирован \(4\/4\)$/);
+    for (const h of heads) expect(h).toMatch(/^Оценка по скрипту — звонок \d{2}:\d{2} \(3:05\): 12 из 18 = 67 % ❌ ниже порога, лид: Квалифицирован \(4\/4\)$/);
     expect(block.split('\n').filter((l) => l === '')).toHaveLength(2); // три блока — две пустые строки между ними
-    expect(block).toContain('🔴 5. Бюджет — не обсуждался');
+    expect(block).toContain('❌ 5. Бюджет — не обсуждался');
     expect(block).toContain('⚪ 9. Работа с возражениями — не оценивался: возражений не было');
-    expect(block).toContain('🟢 10. Следующий шаг с конкретной датой — замер назначен на четверг 12:00');
+    expect(block).toContain('✅ 10. Следующий шаг с конкретной датой — замер назначен на четверг 12:00');
     expect((await deps.scorecards.forCalls(ACC, (await deps.calls.list(ACC, { leadId: 90141 })).map((c) => c.id)))[0]?.steps[4]?.short).toBe('не обсуждался');
     expect(block).toContain('Что упустили: программирование разговора, бюджет');
     expect(block).toMatch(/Полный отчёт: https:\/\/ai\.test\.ru\/calls\/\d+\/report\?a=1&t=[A-Za-z0-9_-]+/);
     expect(note.split('Оценка менеджера: 8/10 — Хорошо.\n\n')).toHaveLength(2); // текст итога до блока не изменился
     expect(note).not.toContain('Делового разговора нет');
+    expect(/[\u{10000}-\u{10FFFF}]/u.test(note)).toBe(false); // раздел 9.1.3
     // Ссылка из итога — та же подпись, что проверяет /calls/:id/report.
     const m = /calls\/(\d+)\/report\?a=1&t=([A-Za-z0-9_-]+)/.exec(block)!;
     expect(verifyCallReport('s3cr3t-s3cr3t-s3cr3t', ACC, Number(m[1]), m[2])).toBe(true);

@@ -94,7 +94,8 @@ describe('итог по одной сделке — calls-demo (БД розни�
   beforeAll(async () => {
     ({ db, drop } = await freshDb());
     await new AccountsRepo(db).upsertInstalled({ id: ACC, subdomain: 'acc', accountDomain: 'acc.amocrm.ru' });
-    await new SettingsRepo(db).save(ACC, 1, widgetSettingsSchema.parse({}));
+    // Оценка звонков в этих тестах выключена: оценка внутри итога дня проверяется в scorecard.test.ts.
+    await new SettingsRepo(db).save(ACC, 1, widgetSettingsSchema.parse({ calls: { scorecard: { enabled: false } } }));
     deps = depsOf(db, fetchRecords, mkdtempSync(join(tmpdir(), 'calls-demo-')), {
       llmFor: async () => ({ llm: llm.llm, route: { primary: { provider: 'openai', model: 'gpt-5.5' }, fallback: null }, pricing: {}, usdRubRate: 90 }),
       sources: { wazzup: async (_a, leadId, _p, since, until) => (leadId === LEAD ? wz : leadId === CHAT_LEAD ? wzChat : []).filter((m) => m.at >= since && m.at < until), dialog: async () => [], activeLeads: async () => [] },

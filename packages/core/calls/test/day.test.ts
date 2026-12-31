@@ -133,7 +133,8 @@ describe('итог дня по всему общению на БД розниц�
   beforeAll(async () => {
     ({ db, drop } = await freshDb());
     await new AccountsRepo(db).upsertInstalled({ id: ACC, subdomain: 'acc', accountDomain: 'acc.amocrm.ru' });
-    await new SettingsRepo(db).save(ACC, 1, widgetSettingsSchema.parse({ calls: { daySummaryTimeoutSec: 0 } }));
+    // Оценка звонков выключена: оценка внутри итога дня проверяется в scorecard.test.ts.
+    await new SettingsRepo(db).save(ACC, 1, widgetSettingsSchema.parse({ calls: { daySummaryTimeoutSec: 0, scorecard: { enabled: false } } }));
     filesRoot = mkdtempSync(join(tmpdir(), 'calls-day-'));
     deps = depsOf(db, (async () => new Response('нет', { status: 404 })) as typeof fetch, filesRoot, {
       llmFor: async () => ({ llm: llm.llm, route: { primary: { provider: 'openai', model: 'gpt-5.5' }, fallback: null }, pricing: {}, usdRubRate: 90 }),
@@ -329,7 +330,7 @@ describe('итог дня по всему общению на БД розниц�
   });
 
   it('плановый запуск (RFD-AI-AGENT-CALLS-DAY): «сброшенные» звонки прошлых дней в 12:00 не публикуются; в 20:30 — один запуск, итоги с датой дня общения; второй раз за день не запускается', async () => {
-    await new SettingsRepo(db).save(ACC, 1, widgetSettingsSchema.parse({ calls: { daySummaryTimeoutSec: 0, daySummaryTime: '20:30' } }));
+    await new SettingsRepo(db).save(ACC, 1, widgetSettingsSchema.parse({ calls: { daySummaryTimeoutSec: 0, daySummaryTime: '20:30', scorecard: { enabled: false } } }));
     // Как на сервере 23.10: у двух звонков сделки сброшены day_summary_id и status = transcribed (звонки 22.10 и 21.10).
     const c22 = await insert({ calledAt: at('2026-10-22T08:15:00Z'), leadId: 90144 });
     const c21 = await insert({ calledAt: at('2026-10-21T11:40:00Z'), leadId: 90144 });
@@ -356,7 +357,7 @@ describe('итог дня по всему общению на БД розниц�
     expect(await runDaySummaryIfDue(deps, ACC, { ...opts, now: () => at('2026-10-23T17:35:00Z') })).toBeNull();
     expect(await runDaySummaryIfDue(deps, ACC, { ...opts, now: () => at('2026-10-24T17:31:00Z') })).toMatchObject({ groups: 0 });
     expect(state.posts).toHaveLength(before + 2);
-    await new SettingsRepo(db).save(ACC, 1, widgetSettingsSchema.parse({ calls: { daySummaryTimeoutSec: 0 } }));
+    await new SettingsRepo(db).save(ACC, 1, widgetSettingsSchema.parse({ calls: { daySummaryTimeoutSec: 0, scorecard: { enabled: false } } }));
   });
 
   it('оценка догрузки без --yes ничего не пишет; время запуска итога; формат примечания', async () => {

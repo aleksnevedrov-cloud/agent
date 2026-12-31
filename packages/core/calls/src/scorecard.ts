@@ -333,8 +333,21 @@ export function cleanReason(text: string, title: string): string {
   return t ? t.charAt(0).toLowerCase() + t.slice(1) : t;
 }
 
-const STEP_ICON: Record<'2' | '1' | '0' | 'null', string> = { '2': '🟢', '1': '🟡', '0': '🔴', null: '⚪' };
-const pctIcon = (percent: number, s: Pick<ScorecardSettings, 'lowThresholdPct' | 'goodThresholdPct'>): string => (percent < s.lowThresholdPct ? '🔴' : percent >= s.goodThresholdPct ? '🟢' : '🟡');
+// Раздел 9.1: amoCRM не хранит символы вне основной плоскости Юникода (🟢 🟡 🔴 — 4 байта в UTF-8), остаются ✅ ⚠️ ❌ ⚪.
+const STEP_ICON: Record<'2' | '1' | '0' | 'null', string> = { '2': '✅', '1': '⚠️', '0': '❌', null: '⚪' };
+const pctIcon = (percent: number, s: Pick<ScorecardSettings, 'lowThresholdPct' | 'goodThresholdPct'>): string => (percent < s.lowThresholdPct ? '❌' : percent >= s.goodThresholdPct ? '✅' : '⚠️');
+
+/** Замены символов вне основной плоскости для текста примечаний amoCRM; остальные такие символы убираются. */
+const ASTRAL_MAP: Record<string, string> = { '🟢': '✅', '🟡': '⚠️', '🔴': '❌', '🟠': '⚠️', '🔵': '⚪', '⚫': '⚪' };
+
+/**
+ * Раздел 9.1.3: в тексте примечаний агента не должно быть символов с кодом > U+FFFF — amoCRM их вырезает (остаётся пробел).
+ * Известные значки заменяются по таблице, прочие убираются вместе с лишним пробелом.
+ */
+export function amoSafeText(text: string): string {
+  // Неизвестный символ убирается вместе с пробелом после него, чтобы не оставалось двойного пробела; остальной текст не трогаем.
+  return text.replace(/( ?)([\u{10000}-\u{10FFFF}])( ?)/gu, (_m, pre: string, ch: string, post: string) => (ASTRAL_MAP[ch] ? `${pre}${ASTRAL_MAP[ch]}${post}` : pre && post ? ' ' : ''));
+}
 
 /**
  * RFD-AI-AGENT-CALL-SCORECARD-DAYNOTE / -STEPS: блок «Оценка по скрипту» в конце итога дня — по каждому деловому звонку дня:
@@ -358,7 +371,8 @@ export function formatScorecardBlock(rows: ScorecardRow[], calls: Pick<CallRow, 
       const icon = STEP_ICON[String(st.score) as keyof typeof STEP_ICON] ?? '⚪';
       const base = st.short?.trim() ? st.short : cleanReason(st.score === null ? (st.reason ?? '') : st.evidence, st.title);
       // «не оценивался: не оценивался» — если причина сама начинается с этих слов, не дублируем.
-      const why = st.score === null ? base.replace(/^не оценивал(?:ся|ась|и)[\s:,—–-]*/i, '').trim() : base;
+      // Раздел 9.2: «не оценивался: не оценивается, …» — начало «не оценивается/не оценивался» у причины убираем.
+      const why = st.score === null ? base.replace(/^(?:шаг\s+)?не оценива(?:ется|лся|лась|лись|ются)[\s:,—–-]*/i, '').trim() : base;
       const reason = st.score === null ? `не оценивался${why ? `: ${shortReason(why)}` : ''}` : shortReason(base) || (st.score === 2 ? 'выполнен' : st.score === 1 ? 'частично' : 'не выполнен');
       lines.push(`${icon} ${st.n}. ${capital(shortStepTitle(st.title))} — ${reason}`);
     }
@@ -400,7 +414,9 @@ export async function runScorecards(deps: CallsDeps, accountId: number, o: Score
   const s = all.calls.scorecard;
   const r: ScorecardRunResult = { accountId, enabled: all.calls.callsEnabled && s.enabled, picked: 0, scored: 0, nonBusiness: 0, errors: 0, costRub: 0 };
   if (!r.enabled) return r;
-  let rows = await deps.scorecards.pendingCalls(accountId, { minDurationSec: all.calls.minDurationSec, since: new Date(now().getTime() - LOOKBACK_MS), limit: o.limit ?? BATCH });
+  // Явный список id (оценка в рамках итога дня или пересборки за старый день) окном в 3 дня не ограничивается.
+  const since = o.ids ? new Date(0) : new Date(now().getTime() - LOOKBACK_MS);
+  let rows = await deps.scorecards.pendingCalls(accountId, { minDurationSec: all.calls.minDurationSec, since, limit: o.limit ?? BATCH });
   if (o.ids) rows = rows.filter((c) => o.ids?.includes(c.id));
   r.picked = rows.length;
   if (!rows.length) return r;

@@ -7,7 +7,7 @@ import { errorText } from './errors.ts';
 import { CALL_DAY_KIND, CALL_DAY_RUN_KIND, CALL_ERROR_KIND } from './kinds.ts';
 import { amoRaw, type AmoRaw } from './notes.ts';
 import type { CallRow } from './repo.ts';
-import { callReportUrl, formatScorecardBlock, runScorecards } from './scorecard.ts';
+import { amoSafeText, callReportUrl, formatScorecardBlock, runScorecards } from './scorecard.ts';
 import type { CallTranscript } from './stt.ts';
 import { MAX_ATTEMPTS, onFailure, RETRY_FAILED_AFTER_MS, transcribeCalls } from './transcribe.ts';
 
@@ -93,14 +93,14 @@ export function formatDayNote(day: string, s: DaySummary, opts: { calls?: Pick<C
   if (c.emails) parts.push(`${c.emails} ${pluralRu(c.emails, 'письмо', 'письма', 'писем')}`);
   if (c.notes) parts.push(`${c.notes} ${pluralRu(c.notes, 'примечание', 'примечания', 'примечаний')}`);
   const tail = [other.length ? `в т. ч. звонки от ${other.map(dayShort).join(', ')}` : '', opts.truncated?.length ? 'часть переписки сокращена' : ''].filter(Boolean);
-  return [
+  return amoSafeText([
     `Итог дня по ${opts.byContact ? 'контакту' : 'сделке'} за ${dayLabel(day)}: ${parts.join(', ')}${tail.length ? ` (${tail.join('; ')})` : ''}`,
     `Итог: ${s.summary.trim() || '—'}`,
     `Договорённости: ${agreements.length ? (agreements.length === 1 ? agreements[0] : agreements.map((x) => `\n— ${x}`).join('')) : 'нет'}`,
     `Следующий шаг: ${s.nextStep.trim() || 'не определён'}`,
     `Оценка менеджера: ${s.managerScore}/10 — ${s.managerComment.trim() || '—'}`,
     ...(opts.scorecard?.length ? ['', ...opts.scorecard] : []),
-  ].join('\n');
+  ].join('\n'));
 }
 
 /** Звонок → запись ленты. */
