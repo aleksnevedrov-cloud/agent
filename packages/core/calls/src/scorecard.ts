@@ -544,8 +544,8 @@ export async function runScorecards(deps: CallsDeps, accountId: number, o: Score
   if (!r.enabled) return r;
   // Явный список id (оценка в рамках итога дня или пересборки за старый день) окном в 3 дня не ограничивается.
   const since = o.ids ? new Date(0) : new Date(now().getTime() - LOOKBACK_MS);
-  let rows = await deps.scorecards.pendingCalls(accountId, { minDurationSec: all.calls.minDurationSec, since, limit: o.limit ?? BATCH });
-  if (o.ids) rows = rows.filter((c) => o.ids?.includes(c.id));
+  // Явный список id — в запросе к базе, до лимита: иначе звонки нужной сделки не попадали в первую сотню самых старых неоценённых.
+  const rows = await deps.scorecards.pendingCalls(accountId, { minDurationSec: all.calls.minDurationSec, since, limit: o.limit ?? BATCH, ...(o.ids ? { ids: o.ids } : {}) });
   r.picked = rows.length;
   if (!rows.length) return r;
   const llm = await deps.llmFor(accountId);

@@ -138,6 +138,23 @@ describe('оценка звонков по скрипту (БД розницы, 
     expect((await deps.settingsFor(ACC)).calls.scorecard.steps).toEqual(sc.steps);
   });
 
+  it('ручная оценка по id не упирается в лимит: старые неоценённые звонки других сделок не мешают (фильтр по id — в запросе)', async () => {
+    const old = new Date('2025-12-01T10:00:00Z');
+    for (let i = 0; i < 5; i++) await insertCall({ leadId: 80000 + i, calledAt: new Date(old.getTime() + i * 60_000), durationSec: 30 });
+    const target = await insertCall({ leadId: 80999, calledAt: new Date('2026-07-13T10:00:00Z'), durationSec: 292 });
+    // Без ids и с лимитом 3 — берутся три самых старых, наш не попадает; с ids — берётся только он.
+    expect((await deps.scorecards.pendingCalls(ACC, { minDurationSec: 15, since: new Date(0), limit: 3 })).map((c) => c.id)).not.toContain(target);
+    expect((await deps.scorecards.pendingCalls(ACC, { minDurationSec: 15, since: new Date(0), limit: 3, ids: [target] })).map((c) => c.id)).toEqual([target]);
+    const r = await run({ ids: [target], limit: 3 });
+    expect(r).toMatchObject({ picked: 1, scored: 1 });
+    expect(await deps.scorecards.byCall(ACC, target)).toMatchObject({ callId: target, percent: 75 });
+    // Остальные пять старых — без оценки (их плановое задание не трогает: окно 3 дня).
+    expect((await deps.scorecards.pendingCalls(ACC, { minDurationSec: 15, since: new Date(0), limit: 100 })).length).toBe(5);
+    await db.query('DELETE FROM call_scorecards WHERE call_id = $1', [target]);
+    await db.query('DELETE FROM calls WHERE lead_id BETWEEN 80000 AND 80999');
+    llm.asked.length = 0; // следующий тест считает запросы к модели с нуля
+  });
+
   it('ответ не по схеме → повтор; оценка сохранена; Итого по оценённым шагам (9 из 10 — шаг 9 null); журнал со ссылкой на отчёт', async () => {
     const callId = await insertCall({});
     llm.queue('{"business": true, "steps": []}', GOOD); // первый ответ без обязательных полей

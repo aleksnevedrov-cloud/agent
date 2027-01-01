@@ -185,7 +185,8 @@ export class ScorecardsRepo {
   }
 
   /** Расшифрованные деловые по длительности звонки без оценки — от старых к новым. */
-  async pendingCalls(accountId: number, o: { minDurationSec: number; since: Date; limit: number }): Promise<CallRow[]> {
+  /** Неоценённые расшифрованные звонки; ids — только эти звонки (фильтр в запросе, до лимита: ручная оценка и пересборка старого дня). */
+  async pendingCalls(accountId: number, o: { minDurationSec: number; since: Date; limit: number; ids?: number[] }): Promise<CallRow[]> {
     const { rows } = await this.db.query(
       `SELECT c.* FROM calls c
         LEFT JOIN call_scorecards s ON s.call_id = c.id
@@ -193,8 +194,9 @@ export class ScorecardsRepo {
           AND c.status IN ('transcribed', 'posted', 'analyzed')
           AND c.transcript IS NOT NULL AND NOT (c.transcript ? 'pending')
           AND c.duration_sec >= $2 AND c.called_at >= $3
+          AND ($5::bigint[] IS NULL OR c.id = ANY($5::bigint[]))
         ORDER BY c.called_at ASC, c.id ASC LIMIT $4`,
-      [accountId, o.minDurationSec, o.since, o.limit],
+      [accountId, o.minDurationSec, o.since, o.limit, o.ids ?? null],
     );
     return rows.map((r) => mapCall(r as Record<string, unknown>));
   }
