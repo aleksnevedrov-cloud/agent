@@ -9,7 +9,7 @@ import { AccountsRepo, JournalRepo, SettingsRepo, widgetSettingsSchema, type Db 
 import type { LlmGateway, RoutedResponse } from '@core/llm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { freshDb } from '../../db/test/setup.ts';
-import { amoSafeText, CALL_ERROR_KIND, CALL_SCORE_KIND, fillGroupItems, formatDayNote, formatScorecardBlock, gradeOfCriteria, formatScorecardText, mskDayStart, cleanReason, renderScorecardHtml, runDaySummary, runScorecards, scorecardBlock, scoreSteps, shortReason, shortStepTitle, signCallReport, transcriptForModel, verifyCallReport, type AmoRaw, type CallsDeps, type CallTranscript, type Group, type ScorecardRow, type ScorecardStep } from '../src/index.ts';
+import { amoSafeText, CALL_ERROR_KIND, CALL_SCORE_KIND, fillGroupItems, formatDayNote, formatScorecardBlock, gradeOfCriteria, readScorecardClient, formatScorecardText, mskDayStart, cleanReason, renderScorecardHtml, runDaySummary, runScorecards, scorecardBlock, scoreSteps, shortReason, shortStepTitle, signCallReport, transcriptForModel, verifyCallReport, type AmoRaw, type CallsDeps, type CallTranscript, type Group, type ScorecardRow, type ScorecardStep } from '../src/index.ts';
 import { depsOf } from './helpers.ts';
 
 const ACC = 1;
@@ -31,7 +31,8 @@ const GOOD = {
   ],
   orderOk: true,
   // Раздел 12: критерии клиента — факты; балл считает код: потребность + срок + действие (замер) → 3 «Отложенный».
-  client: { need: true, budget: false, term: true, decider: false, action: 'measure', nonTarget: false, note: 'три межкомнатные двери к концу января, замер в четверг' },
+  // Разделы 13–14: критерии с причинами; балл считает код: потребность + срок + ступень 2 → 3 «Отложенный».
+  client: { need: { ok: true, why: 'три межкомнатные двери в новостройку' }, budget: { ok: false, why: 'цену не обсуждали' }, term: { ok: true, why: 'к концу января' }, urgency: { level: 'soon', why: 'нужны до конца января' }, decider: { ok: false, why: 'с кем согласует — не спросили' }, compares: { level: 'unknown', why: '' }, action: { step: 2, why: 'согласилась на замер в четверг' }, nonTarget: { ok: false, why: '' } },
   summary: 'Клиент подтвердил заявку на три межкомнатные двери, согласован замер.',
   strengths: 'Быстро выявила потребность и назначила замер с датой.',
   missed: 'Не спросила бюджет и не озвучила план беседы.',
@@ -151,15 +152,17 @@ describe('оценка звонков по скрипту (БД розницы, 
     expect(llm.asked[0]).not.toContain('ivan@example.com');
     const row = await deps.scorecards.byCall(ACC, callId);
     expect(row).toMatchObject({ callId, leadId: 90141, managerId: 5, business: true, score: 12, maxScore: 16, percent: 75, orderOk: true, leadGrade: 3, leadGradeLabel: 'Отложенный' });
-    expect(row?.client).toMatchObject({ need: true, budget: false, action: 'measure' });
+    expect(row?.client).toMatchObject({ need: { ok: true, why: 'три межкомнатные двери в новостройку' }, budget: { ok: false }, urgency: { level: 'soon' }, action: { step: 2, why: 'согласилась на замер в четверг' } });
     expect(row?.steps[7]).toMatchObject({ n: 8, title: 'Работа с возражениями (не оценивается, если возражений не было)', score: null, reason: 'возражений не было' });
     expect(row?.cost).toMatchObject({ attempts: 2, llmInputTokens: 6000 });
     const text = formatScorecardText(row!);
     expect(text).toContain('Итого: 12 из 16 баллов = 75 %');
     expect(text).toContain('Не оценивались: шаг 8 — возражений не было');
     expect(text).toContain('Порядок шагов: соблюдён');
-    expect(text).toContain('— Бюджет: нет');
-    expect(text).toContain('— Действие: замер');
+    expect(text).toContain('❌ Бюджет — цену не обсуждали');
+    expect(text).toContain('⚠️ Действие — согласилась на замер в четверг');
+    expect(text).toContain('✅ Срочность — нужны до конца января');
+    expect(text).toContain('❌ Сравнивает — не выяснено');
     expect(text).toContain('Оценка клиента: 3 — Отложенный');
     expect(text).toContain('Встреча / следующий шаг: назначен, четверг 12:00 — замер');
     const html = renderScorecardHtml(row!);
@@ -179,7 +182,7 @@ describe('оценка звонков по скрипту (БД розницы, 
     const bad = await insertCall({});
     const ok = await insertCall({});
     llm.queue(
-      { business: false, steps: [], orderOk: false, client: { ...GOOD.client, need: false, term: false, action: 'none' }, summary: 'Автоответчик.', strengths: '', missed: '', nextStep: { planned: false, date: null, text: '' } }, // nonBiz
+      { business: false, steps: [], orderOk: false, client: { ...GOOD.client, need: { ok: false, why: '' }, term: { ok: false, why: '' }, action: { step: 0, why: '' } }, summary: 'Автоответчик.', strengths: '', missed: '', nextStep: { planned: false, date: null, text: '' } }, // nonBiz
       'не json',
       'снова не json', // bad — две неудачи
       GOOD, // ok
@@ -201,7 +204,9 @@ describe('оценка звонков по скрипту (БД розницы, 
     const at = new Date('2026-12-28T13:06:00Z'); // 16:06 МСК
     const NINE = 8; // индекс шага «Работа с возражениями» (n = 8)
     const steps = (zeros: number[], halves: number[] = []): ScorecardStep[] => sc.steps.map((title, i) => ({ n: i + 1, title, score: i + 1 === NINE ? null : zeros.includes(i + 1) ? 0 : halves.includes(i + 1) ? 1 : 2, evidence: i + 1 === NINE ? '' : zeros.includes(i + 1) ? 'не обсуждался' : halves.includes(i + 1) ? 'назвал компанию и себя, повод разговора не прозвучал' : 'выполнил', reason: i + 1 === NINE ? 'возражений не было' : null }));
-    const crit = (o: Partial<ScorecardRow['client'] & object> = {}) => ({ need: true, budget: false, term: false, decider: false, action: 'none' as const, nonTarget: false, note: '', ...o });
+    type Cl = NonNullable<ScorecardRow['client']>;
+    const y = (ok: boolean, why = ''): Cl['need'] => ({ ok, why });
+    const crit = (o: Partial<Cl> = {}): Cl => ({ need: y(true, 'нужна входная дверь'), budget: y(false), term: y(false), urgency: { level: 'unknown', why: '' }, decider: y(false), compares: { level: 'unknown', why: '' }, action: { step: 0, why: '' }, nonTarget: y(false), ...o });
     const row = (over: Partial<ScorecardRow>): ScorecardRow => ({ id: 1, accountId: ACC, callId: 7763, leadId: 92179, managerId: 5, calledAt: at, business: true, steps: steps([]), score: 16, maxScore: 16, percent: 100, orderOk: true, client: crit(), leadGrade: 2, leadGradeLabel: 'Холодный', summary: '', strengths: '', missed: 'Не спросил бюджет и сроки', nextStep: null, provider: null, model: null, cost: null, createdAt: at, ...over });
     const calls = [{ id: 7763, calledAt: at, durationSec: 46 }, { id: 7764, calledAt: new Date(at.getTime() + 600_000), durationSec: 90 }];
     // «92179»: 2 из 16 → round(10 × 2 / 16) = 1/10.
@@ -220,8 +225,16 @@ describe('оценка звонков по скрипту (БД розницы, 
       '❌ 9. Следующий шаг с конкретной датой — не обсуждался',
       'Что упустили: объект и ситуация, бюджет, сроки, замер, доставка, монтаж, презентация с опорой на потребность клиента, следующий шаг с конкретной датой',
       'Полный отчёт: https://ai.rf-dveri.ru/calls/7763/report?a=1&t=sig',
-      'Оценка клиента: Холодный (2/4) — известны: потребность; нет: бюджет, срок, кто решает, действие',
+      'Оценка клиента: Холодный (2/4)',
+      '✅ Потребность — нужна входная дверь',
+      '❌ Бюджет — не выяснено',
+      '❌ Срок — не выяснено',
+      '❌ Срочность — не выяснено',
+      '❌ Кто решает — не выяснено',
+      '❌ Сравнивает — не выяснено',
+      '❌ Действие — ничего не сделал',
     ]);
+    expect(/[\u{10000}-\u{10FFFF}]/u.test(lines.join('\n'))).toBe(false);
     for (const bad of ['по скрипту', ' из ', '%', 'ниже порога', 'лид:', 'Оценка менеджера']) expect(lines.join('\n')).not.toContain(bad);
     // Шкала: 13 из 16 = 81 % → 8/10 ✅; 12 из 16 = 75 % → 8/10 ⚠️ (значок по порогам в процентах, не по баллу).
     expect(formatScorecardBlock([row({ steps: steps([], [1, 2, 3]) })], calls, sc, () => null)[0]).toBe('Оценка: 8/10 ✅ — звонок 16:06 (0:46)');
@@ -238,7 +251,7 @@ describe('оценка звонков по скрипту (БД розницы, 
     expect(oldLines.at(-1)).toBe('Оценка клиента: Холодный (2/4)'); // без критериев — балл модели из последнего звонка
     // Раздел 10: два деловых звонка — один блок: лучший балл шага (причина из звонка-источника, при равенстве — последний), процент от суммы,
     // ссылки на оба с временем; раздел 12: критерии складываются — потребность (1-й) + срок, действие «замер» (2-й) → Отложенный (3/4).
-    const second = row({ id: 3, callId: 7764, calledAt: calls[1]!.calledAt, client: crit({ need: false, term: true, action: 'measure' }), steps: steps([1, 2], [4]).map((st) => ({ ...st, short: st.score === 0 ? 'второй: ноль' : st.score === 1 ? 'второй: частично' : st.score === 2 ? 'второй: ок' : null })), score: 11, maxScore: 16, percent: 69 });
+    const second = row({ id: 3, callId: 7764, calledAt: calls[1]!.calledAt, client: crit({ need: y(false, 'во втором звонке о дверях не говорили'), term: y(true, 'до конца января'), urgency: { level: 'later', why: 'ремонт только начат' }, compares: { level: 'yes', why: 'смотрит ещё два салона' }, action: { step: 2, why: 'замер в субботу «в 12»' } }), steps: steps([1, 2], [4]).map((st) => ({ ...st, short: st.score === 0 ? 'второй: ноль' : st.score === 1 ? 'второй: частично' : st.score === 2 ? 'второй: ок' : null })), score: 11, maxScore: 16, percent: 69 });
     const two = formatScorecardBlock([low, second, row({ id: 2, callId: 7765, business: false, percent: null, client: null })], calls, sc, (id) => `https://x/${id}`);
     expect(two.filter((l) => l === '')).toHaveLength(0);
     expect(two.filter((l) => l.startsWith('Оценка'))).toHaveLength(2); // заголовок и «Оценка клиента»
@@ -251,21 +264,35 @@ describe('оценка звонков по скрипту (БД розницы, 
     expect(two[8]).toBe('⚪ 8. Работа с возражениями — не оценивался: возражений не было');
     expect(two[10]).toBe('Что упустили: Не спросил бюджет и сроки');
     expect(two[11]).toBe('Полный отчёт: 16:06 — https://x/7763, 16:16 — https://x/7764');
-    expect(two[12]).toBe('Оценка клиента: Отложенный (3/4) — известны: потребность, срок, действие: замер; нет: бюджет, кто решает');
-    expect(two).toHaveLength(13);
+    // Раздел 13: пункты складываются — потребность из 1-го звонка, срок и действие из 2-го (цитата из причины убрана).
+    expect(two.slice(12)).toEqual(['Оценка клиента: Отложенный (3/4)', '✅ Потребность — нужна входная дверь', '❌ Бюджет — не выяснено', '✅ Срок — до конца января', '⚠️ Срочность — ремонт только начат', '❌ Кто решает — не выяснено', '⚠️ Сравнивает — смотрит ещё два салона', '⚠️ Действие — замер в субботу']);
+    expect(two).toHaveLength(20);
+    expect(/[\u{10000}-\u{10FFFF}]/u.test(two.join('\n'))).toBe(false);
+    // Заказ оформлен → «✅ Заказ оформлен — …» и 4/4; нецелевой → одна строка без пунктов.
+    const ordered = formatScorecardBlock([row({ client: crit({ action: { step: 4, why: 'договор подписан, предоплата внесена' } }) })], calls, sc, () => null);
+    expect(ordered.slice(-8)[0]).toBe('Оценка клиента: Квалифицирован (4/4)');
+    expect(ordered.at(-1)).toBe('✅ Действие — договор подписан, предоплата внесена');
+    expect(formatScorecardBlock([row({ client: crit({ need: y(false), nonTarget: y(true, 'ищет оптового поставщика фурнитуры') }) })], calls, sc, () => null).at(-1)).toBe('Оценка клиента: Нецелевой (1/4) — нецелевой: ищет оптового поставщика фурнитуры');
     // ⚪ за день — только если шаг не оценён ни в одном звонке.
     const eightRated = row({ id: 4, callId: 7764, calledAt: calls[1]!.calledAt, steps: steps([]).map((st) => (st.n === NINE ? { ...st, score: 2, evidence: 'снял возражение', reason: null } : st)) });
     expect(formatScorecardBlock([low, eightRated], calls, sc, () => null)[8]).toBe('✅ 8. Работа с возражениями — снял возражение');
     expect(formatScorecardBlock([low, eightRated], calls, sc, () => null)[0]).toBe('Оценка за день: 10/10 ✅ — 2 звонка (2:16)');
     expect(formatScorecardBlock([row({ id: 2, callId: 7764, business: false, percent: null })], calls, sc, () => null)).toEqual([]);
     // Раздел 12: балл клиента кодом.
-    expect(gradeOfCriteria(crit({ need: false })).grade).toBe(0);
-    expect(gradeOfCriteria(crit({ need: false, nonTarget: true })).grade).toBe(1);
+    expect(gradeOfCriteria(crit({ need: y(false) })).grade).toBe(0);
+    expect(gradeOfCriteria(crit({ need: y(false), nonTarget: y(true) })).grade).toBe(1);
     expect(gradeOfCriteria(crit()).grade).toBe(2);
-    expect(gradeOfCriteria(crit({ budget: true })).grade).toBe(3);
-    expect(gradeOfCriteria(crit({ budget: true, term: true, decider: true, action: 'visit' })).grade).toBe(4);
-    expect(gradeOfCriteria(crit({ need: false, action: 'order' })).grade).toBe(4);
-    expect(gradeOfCriteria(crit({ need: false, budget: true })).grade).toBe(2); // часть критериев без потребности — 2 (ТЗ случай не оговаривает)
+    expect(gradeOfCriteria(crit({ budget: y(true) })).grade).toBe(3);
+    expect(gradeOfCriteria(crit({ budget: y(true), term: y(true), decider: y(true) })).grade).toBe(4);
+    expect(gradeOfCriteria(crit({ action: { step: 3, why: '' } })).grade).toBe(4); // замер проведён
+    expect(gradeOfCriteria(crit({ action: { step: 2, why: '' } })).grade).toBe(3); // согласился на замер
+    expect(gradeOfCriteria(crit({ urgency: { level: 'soon', why: '' } })).grade).toBe(3);
+    expect(gradeOfCriteria(crit({ compares: { level: 'yes', why: '' } })).grade).toBe(2); // «Сравнивает» на балл не влияет
+    expect(gradeOfCriteria(crit({ need: y(false), action: { step: 4, why: '' } })).grade).toBe(4);
+    expect(gradeOfCriteria(crit({ need: y(false), budget: y(true) })).grade).toBe(2);
+    // Форма a9943a1 (булевы поля) читается как критерии с пустыми причинами; старый блок из пяти пунктов — null.
+    expect(readScorecardClient({ need: true, budget: false, term: true, decider: false, action: 'measure', nonTarget: false, note: 'x' })).toEqual({ need: { ok: true, why: '' }, budget: { ok: false, why: '' }, term: { ok: true, why: '' }, urgency: { level: 'unknown', why: '' }, decider: { ok: false, why: '' }, compares: { level: 'unknown', why: '' }, action: { step: 2, why: '' }, nonTarget: { ok: false, why: '' } });
+    expect(readScorecardClient({ money: { found: false, score: 0, quote: '' } })).toBeNull(); // часть критериев без потребности — 2 (ТЗ случай не оговаривает)
     // Длинное обоснование — ≤ 120 знаков, слово не обрывается.
     const long = 'Менеджер представился и назвал компанию РФ-Двери, затем долго перечислял акции месяца, спросил про проём только в самом конце разговора после напоминания клиента';
     const r = shortReason(long);
@@ -337,7 +364,8 @@ describe('оценка звонков по скрипту (БД розницы, 
     const heads = block.split('\n').filter((l) => l.startsWith('Оценка'));
     expect(heads).toHaveLength(2); // раздел 10: одна оценка за день + «Оценка клиента»
     expect(heads[0]).toBe('Оценка за день: 8/10 ⚠️ — 3 звонка (9:15)'); // 12 из 16 = 75 %
-    expect(heads[1]).toBe('Оценка клиента: Отложенный (3/4) — известны: потребность, срок, действие: замер; нет: бюджет, кто решает');
+    expect(heads[1]).toBe('Оценка клиента: Отложенный (3/4)');
+    expect(note.split('\n').slice(-7)).toEqual(['✅ Потребность — три межкомнатные двери в новостройку', '❌ Бюджет — цену не обсуждали', '✅ Срок — к концу января', '✅ Срочность — нужны до конца января', '❌ Кто решает — с кем согласует — не спросили', '❌ Сравнивает — не выяснено', '⚠️ Действие — согласилась на замер в четверг']); // в самом конце итога
     expect(block.split('\n').filter((l) => l === '')).toHaveLength(0);
     expect(block).toMatch(/Полный отчёт: \d{2}:\d{2} — https:\/\/ai\.test\.ru\/calls\/\d+\/report\?a=1&t=[A-Za-z0-9_-]+, \d{2}:\d{2} — https:.*, \d{2}:\d{2} — https:/);
     expect(block).toContain('❌ 4. Бюджет — не обсуждался');

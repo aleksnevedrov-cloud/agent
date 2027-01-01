@@ -20,27 +20,66 @@ export interface ScorecardStep {
   short?: string | null;
 }
 
-/** Действие клиента (раздел 12): замер, визит в салон, прислал размеры, оформил заказ; none — ничего. */
-export type ClientAction = 'none' | 'measure' | 'visit' | 'sizes' | 'order';
+/** Ступень действия клиента (раздел 14.1): 0 ничего, 1 размеры/фото/адрес, 2 согласился на замер/визит, 3 замер проведён/был в салоне, 4 оформил/оплатил. */
+export type ActionStep = 0 | 1 | 2 | 3 | 4;
+/** Срочность: soon — ≤ 30 дней или спешит; later — позже / не горит; unknown — не выяснено. */
+export type Urgency = 'soon' | 'later' | 'unknown';
+/** Сравнивает ли с конкурентами: no — не сравнивает / выбрал нас; yes — смотрит конкурентов; unknown — не выяснено. */
+export type Compares = 'no' | 'yes' | 'unknown';
 
 /**
  * RFD-AI-AGENT-CALL-SCORECARD-ONE, раздел 12: что о клиенте выяснено в разговоре (BANT + действие). Модель только отмечает
  * факты; балл клиента (0–4) считает код — gradeOfCriteria. Хранится в call_scorecards.client; у оценок до этой правки там
  * старый блок из пяти пунктов — он читается как null.
  */
-export interface ScorecardClient {
-  need: boolean;
-  budget: boolean;
-  term: boolean;
-  decider: boolean;
-  action: ClientAction;
-  /** Нецелевой: не наш товар, регион, спам, ошиблись номером и т. п. */
-  nonTarget: boolean;
-  /** Одной фразой, что именно выяснено (без личных данных). */
-  note: string;
+/** Пункт критерия: выяснено ли и почему (раздел 13: причина своими словами, до 120 знаков, без цитат). */
+export interface Criterion {
+  ok: boolean;
+  why: string;
 }
 
-export const isScorecardClient = (x: unknown): x is ScorecardClient => typeof x === 'object' && x !== null && typeof (x as ScorecardClient).need === 'boolean' && typeof (x as ScorecardClient).nonTarget === 'boolean';
+export interface ScorecardClient {
+  need: Criterion;
+  budget: Criterion;
+  term: Criterion;
+  urgency: { level: Urgency; why: string };
+  decider: Criterion;
+  compares: { level: Compares; why: string };
+  action: { step: ActionStep; why: string };
+  /** Нецелевой: не наш товар, регион, спам, ошиблись номером и т. п. */
+  nonTarget: Criterion;
+}
+
+/**
+ * Критерии из jsonb: текущая форма (разделы 13–14), форма a9943a1 (булевы поля, действие словом, без срочности и сравнения —
+ * причины пустые, срочность и сравнение «не выяснено») или null для оценок до раздела 12 (старый блок из пяти пунктов).
+ */
+export function readScorecardClient(x: unknown): ScorecardClient | null {
+  if (typeof x !== 'object' || x === null) return null;
+  const o = x as Record<string, unknown>;
+  const crit = (v: unknown): Criterion | null => (typeof v === 'boolean' ? { ok: v, why: '' } : typeof v === 'object' && v !== null && typeof (v as Criterion).ok === 'boolean' ? { ok: (v as Criterion).ok, why: String((v as Criterion).why ?? '') } : null);
+  const lvl = <T extends string>(v: unknown, allowed: readonly T[], dflt: T): { level: T; why: string } => {
+    const l = typeof v === 'object' && v !== null ? (v as { level?: unknown }).level : undefined;
+    return { level: allowed.includes(l as T) ? (l as T) : dflt, why: typeof v === 'object' && v !== null ? String((v as { why?: unknown }).why ?? '') : '' };
+  };
+  const need = crit(o.need);
+  const budget = crit(o.budget);
+  const term = crit(o.term);
+  const decider = crit(o.decider);
+  const nonTarget = crit(o.nonTarget);
+  const a = o.action;
+  const kindStep: Record<string, ActionStep> = { none: 0, sizes: 1, measure: 2, visit: 2, order: 4 };
+  let action: { step: ActionStep; why: string } | null = null;
+  if (typeof a === 'string') action = { step: kindStep[a] ?? 0, why: '' };
+  else if (typeof a === 'object' && a !== null) {
+    const st = (a as { step?: unknown }).step;
+    const kind = (a as { kind?: unknown }).kind;
+    const step = typeof st === 'number' && st >= 0 && st <= 4 ? (Math.round(st) as ActionStep) : typeof kind === 'string' ? (kindStep[kind] ?? 0) : null;
+    if (step !== null) action = { step, why: String((a as { why?: unknown }).why ?? '') };
+  }
+  if (!need || !budget || !term || !decider || !nonTarget || !action) return null;
+  return { need, budget, term, urgency: lvl(o.urgency, ['soon', 'later', 'unknown'] as const, 'unknown'), decider, compares: lvl(o.compares, ['no', 'yes', 'unknown'] as const, 'unknown'), action, nonTarget };
+}
 
 export interface ScorecardNextStep {
   planned: boolean;
@@ -91,7 +130,7 @@ function mapRow(r: Record<string, unknown>): ScorecardRow {
     maxScore: num(r.max_score),
     percent: num(r.percent),
     orderOk: r.order_ok === null || r.order_ok === undefined ? null : Boolean(r.order_ok),
-    client: isScorecardClient(r.client) ? r.client : null,
+    client: readScorecardClient(r.client),
     leadGrade: num(r.lead_grade),
     leadGradeLabel: (r.lead_grade_label as string | null) ?? null,
     summary: String(r.summary ?? ''),
