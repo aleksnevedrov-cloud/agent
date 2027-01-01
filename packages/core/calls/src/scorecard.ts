@@ -480,7 +480,8 @@ export function clientLines(c: ScorecardClient): string[] {
   const yn = (label: string, x: Criterion) => `${x.ok ? '✅' : '❌'} ${label} — ${why(x.why, x.ok ? 'выяснено' : 'не выяснено')}`;
   const urgIcon = c.urgency.level === 'soon' ? '✅' : c.urgency.level === 'later' ? '⚠️' : '❌';
   const cmpIcon = c.compares.level === 'no' ? '✅' : c.compares.level === 'yes' ? '⚠️' : '❌';
-  const actIcon = c.action.step >= 3 ? '✅' : c.action.step >= 1 ? '⚠️' : '❌';
+  // П. 14.3.3: ступень 2 (согласился на замер / визит) и выше — ✅, 1 — ⚠️, 0 — ❌; в строке номер ступени «Действие: N/4».
+  const actIcon = c.action.step >= 2 ? '✅' : c.action.step === 1 ? '⚠️' : '❌';
   return [
     yn('Потребность', c.need),
     yn('Бюджет', c.budget),
@@ -488,7 +489,7 @@ export function clientLines(c: ScorecardClient): string[] {
     `${urgIcon} Срочность — ${why(c.urgency.why, LEVEL_WHY[c.urgency.level])}`,
     yn('Кто решает', c.decider),
     `${cmpIcon} Сравнивает — ${why(c.compares.why, COMPARES_WHY[c.compares.level])}`,
-    `${actIcon} Действие — ${why(c.action.why, STEP_WHY[c.action.step])}`,
+    `${actIcon} Действие: ${c.action.step}/4 — ${why(c.action.why, STEP_WHY[c.action.step])}`,
   ];
 }
 
