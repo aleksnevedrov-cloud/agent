@@ -292,7 +292,15 @@ describe('оценка звонков по скрипту (БД розницы, 
     expect(gradeOfCriteria(crit({ need: y(false), budget: y(true) })).grade).toBe(2);
     // Форма a9943a1 (булевы поля) читается как критерии с пустыми причинами; старый блок из пяти пунктов — null.
     expect(readScorecardClient({ need: true, budget: false, term: true, decider: false, action: 'measure', nonTarget: false, note: 'x' })).toEqual({ need: { ok: true, why: '' }, budget: { ok: false, why: '' }, term: { ok: true, why: '' }, urgency: { level: 'unknown', why: '' }, decider: { ok: false, why: '' }, compares: { level: 'unknown', why: '' }, action: { step: 2, why: '' }, nonTarget: { ok: false, why: '' } });
-    expect(readScorecardClient({ money: { found: false, score: 0, quote: '' } })).toBeNull(); // часть критериев без потребности — 2 (ТЗ случай не оговаривает)
+    // П. 14.3.3: старый блок из пяти пунктов раскладывается по критериям, балл считает код (а не модель).
+    const oldClient = readScorecardClient({ money: { found: false, score: 0, quote: '' }, term: { found: true, score: 2, quote: 'до нового года' }, need: { found: false, score: 0, quote: '' }, interest: { found: true, score: 1, quote: '' }, readiness: { found: false, score: 0, quote: '' } });
+    expect(oldClient).toMatchObject({ need: { ok: false }, budget: { ok: false }, term: { ok: true, why: 'по оценке звонка' }, urgency: { level: 'unknown' }, decider: { ok: false }, action: { step: 0 } });
+    expect(gradeOfCriteria(oldClient!).grade).toBe(2); // срок без потребности — 2, а не 4 от модели
+    const oldDay = formatScorecardBlock([row({ client: oldClient, leadGrade: 4, leadGradeLabel: 'Квалифицирован' })], calls, sc, () => null);
+    expect(oldDay.slice(-8)[0]).toBe('Оценка клиента: Холодный (2/4)');
+    expect(oldDay.at(-5)).toBe('✅ Срок — по оценке звонка');
+    expect(oldDay.at(-1)).toBe('❌ Действие — ничего не сделал');
+    expect(readScorecardClient({})).toBeNull(); // часть критериев без потребности — 2 (ТЗ случай не оговаривает)
     // Длинное обоснование — ≤ 120 знаков, слово не обрывается.
     const long = 'Менеджер представился и назвал компанию РФ-Двери, затем долго перечислял акции месяца, спросил про проём только в самом конце разговора после напоминания клиента';
     const r = shortReason(long);

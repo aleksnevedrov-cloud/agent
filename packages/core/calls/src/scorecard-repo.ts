@@ -51,12 +51,21 @@ export interface ScorecardClient {
 }
 
 /**
- * Критерии из jsonb: текущая форма (разделы 13–14), форма a9943a1 (булевы поля, действие словом, без срочности и сравнения —
- * причины пустые, срочность и сравнение «не выяснено») или null для оценок до раздела 12 (старый блок из пяти пунктов).
+ * Критерии из jsonb: текущая форма (разделы 13–14); форма a9943a1 (булевы поля, действие словом — причины пустые, срочность и
+ * сравнение «не выяснено»); оценки до раздела 12 (блок из пяти пунктов {found, score, quote}) — п. 14.3.3: раскладываются по
+ * пунктам из имеющихся данных (потребность ← need, бюджет ← money, срок ← term, действие ← readiness: готовность к замеру или
+ * визиту — ступень 2; кто решает, срочность, сравнение — не выяснено; причины — без цитат), балл затем считает код. null — пусто.
  */
 export function readScorecardClient(x: unknown): ScorecardClient | null {
   if (typeof x !== 'object' || x === null) return null;
   const o = x as Record<string, unknown>;
+  const found = (v: unknown): boolean | null => (typeof v === 'object' && v !== null && typeof (v as { found?: unknown }).found === 'boolean' ? (v as { found: boolean }).found : null);
+  const oldNeed = found(o.need);
+  if (oldNeed !== null && found(o.money) !== null) {
+    const f = (v: unknown, why: string): Criterion => ({ ok: found(v) === true, why: found(v) === true ? why : '' });
+    const ready = found(o.readiness) === true;
+    return { need: f(o.need, 'по оценке звонка'), budget: f(o.money, 'по оценке звонка'), term: f(o.term, 'по оценке звонка'), urgency: { level: 'unknown', why: 'в старой оценке не отмечалось' }, decider: { ok: false, why: 'в старой оценке не отмечалось' }, compares: { level: 'unknown', why: 'в старой оценке не отмечалось' }, action: { step: ready ? 2 : 0, why: ready ? 'готов к замеру или визиту (по оценке звонка)' : '' }, nonTarget: { ok: false, why: '' } };
+  }
   const crit = (v: unknown): Criterion | null => (typeof v === 'boolean' ? { ok: v, why: '' } : typeof v === 'object' && v !== null && typeof (v as Criterion).ok === 'boolean' ? { ok: (v as Criterion).ok, why: String((v as Criterion).why ?? '') } : null);
   const lvl = <T extends string>(v: unknown, allowed: readonly T[], dflt: T): { level: T; why: string } => {
     const l = typeof v === 'object' && v !== null ? (v as { level?: unknown }).level : undefined;
